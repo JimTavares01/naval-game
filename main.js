@@ -45,21 +45,108 @@
         this.wakes[s.id] = [{ x: s.x, y: s.y }];
       }
 
-      // Tap on open sea = set heading for the selected ship
-      this.input.on('pointerdown', (p, over) => {
-        if (this.animating || this.state.over) return;
-        if (over.length > 0) return;
+      this.uiObjs = [];
+      this.buildBar();
+      this.buildZoomControls();
+      this.setupCameras();
+      this.setupInput();
+      this.refresh();
+    }
+
+    // ---------- cameras: main = zoomable sea, ui = fixed overlay + bar ----------
+    setupCameras() {
+      const main = this.cameras.main;
+      main.setViewport(0, 0, W, SEA_H).setBounds(0, 0, W, SEA_H).setZoom(1);
+      this.uiCam = this.cameras.add(0, 0, W, H);
+      const ui = new Set(this.uiObjs);
+      for (const obj of this.children.list) {
+        if (ui.has(obj)) main.ignore(obj); else this.uiCam.ignore(obj);
+      }
+      this.MIN_ZOOM = 1; this.MAX_ZOOM = 4;
+    }
+
+    zoomAt(newZoom, sx, sy) {
+      const cam = this.cameras.main;
+      newZoom = Phaser.Math.Clamp(newZoom, this.MIN_ZOOM, this.MAX_ZOOM);
+      const before = cam.getWorldPoint(sx, sy);
+      cam.setZoom(newZoom);
+      cam.preRender(); // refresh matrix so the next lookup is accurate
+      const after = cam.getWorldPoint(sx, sy);
+      cam.scrollX += before.x - after.x;
+      cam.scrollY += before.y - after.y;
+      this.updateZoomLabel();
+    }
+    fitView() { const c = this.cameras.main; c.setZoom(1); c.centerOn(W / 2, SEA_H / 2); this.updateZoomLabel(); }
+    updateZoomLabel() { if (this.zoomLabel) this.zoomLabel.setText(`${this.cameras.main.zoom.toFixed(1)}×`); }
+
+    buildZoomControls() {
+      const x = W - 40;
+      const mk = (y, label, fn) => {
+        const b = this.makeButton(x, y, 56, 48, label, fn, 0x10202e);
+        b.r.setAlpha(0.85);
+        return b;
+      };
+      mk(130, '+', () => this.zoomAt(this.cameras.main.zoom * 1.5, W / 2, SEA_H / 2));
+      mk(184, '−', () => this.zoomAt(this.cameras.main.zoom / 1.5, W / 2, SEA_H / 2));
+      mk(238, '⤢', () => this.fitView());
+      this.zoomLabel = this.add.text(x, 282, '1.0×', { fontFamily: 'Georgia, serif', fontSize: '15px', color: '#f1e6c8' }).setOrigin(0.5);
+      this.uiObjs.push(this.zoomLabel);
+    }
+
+    // ---------- input: tap = steer, drag = pan, pinch / wheel = zoom ----------
+    setupInput() {
+      this.input.addPointer(1); // allow two-finger pinch
+      this.gesture = null;
+
+      this.input.on('wheel', (p, over, dx, dy) => {
         if (p.y > SEA_H) return;
+        this.zoomAt(this.cameras.main.zoom * (dy > 0 ? 0.88 : 1.14), p.x, p.y);
+      });
+
+      this.input.on('pointerdown', (p, over) => {
+        const p1 = this.input.pointer1, p2 = this.input.pointer2;
+        if (p1.isDown && p2.isDown) {
+          this.gesture = { type: 'pinch', dist: Phaser.Math.Distance.Between(p1.x, p1.y, p2.x, p2.y) };
+          return;
+        }
+        if (over.length > 0 || p.y > SEA_H) { this.gesture = null; return; }
+        this.gesture = { type: 'maybeTap', x: p.x, y: p.y };
+      });
+
+      this.input.on('pointermove', (p) => {
+        const g = this.gesture; if (!g) return;
+        const cam = this.cameras.main;
+        if (g.type === 'pinch') {
+          const p1 = this.input.pointer1, p2 = this.input.pointer2;
+          if (!(p1.isDown && p2.isDown)) return;
+          const d = Phaser.Math.Distance.Between(p1.x, p1.y, p2.x, p2.y);
+          if (g.dist > 0) this.zoomAt(cam.zoom * (d / g.dist), (p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+          g.dist = d;
+          return;
+        }
+        if (!p.isDown) return;
+        if (g.type === 'maybeTap' && Phaser.Math.Distance.Between(p.x, p.y, g.x, g.y) > 10) g.type = 'pan';
+        if (g.type === 'pan') {
+          cam.scrollX -= (p.x - p.prevPosition.x) / cam.zoom;
+          cam.scrollY -= (p.y - p.prevPosition.y) / cam.zoom;
+        }
+      });
+
+      this.input.on('pointerup', (p) => {
+        const g = this.gesture;
+        if (g && g.type === 'pinch') { if (!this.input.pointer1.isDown && !this.input.pointer2.isDown) this.gesture = null; return; }
+        this.gesture = null;
+        if (!g || g.type !== 'maybeTap') return;
+        if (this.animating || this.state.over) return;
         const ship = this.selected();
         if (!ship || ship.aground) return;
-        R.setOrders(this.state, ship.id, { heading: R.headingTo(ship.x, ship.y, p.x, p.y) });
+        const wp = this.cameras.main.getWorldPoint(p.x, p.y);
+        R.setOrders(this.state, ship.id, { heading: R.headingTo(ship.x, ship.y, wp.x, wp.y) });
         if (ship.orders.speed === 'stop') R.setOrders(this.state, ship.id, { speed: 'slow' });
         this.refresh();
       });
-
-      this.buildBar();
-      this.refresh();
     }
+
 
     // ---------- textures ----------
     makeShipTextures() {
@@ -106,7 +193,7 @@
 
     // ---------- bottom control bar ----------
     buildBar() {
-      this.add.rectangle(W / 2, SEA_H + BAR_H / 2, W, BAR_H, COLORS.bar);
+      this.uiObjs.push(this.add.rectangle(W / 2, SEA_H + BAR_H / 2, W, BAR_H, COLORS.bar));
       this.info = this.add.text(20, SEA_H + 14, '', { fontFamily: 'Georgia, serif', fontSize: '20px', color: '#f1e6c8' });
       this.sub = this.add.text(20, SEA_H + 48, '', { fontFamily: 'Georgia, serif', fontSize: '15px', color: '#9fb6c8' });
 
@@ -122,12 +209,14 @@
         this.speedBtns[sp] = b;
       });
       this.endBtn = this.makeButton(1085, SEA_H + BAR_H / 2, 190, 56, 'End Turn ▶', () => this.endTurn(), 0x8a3b23);
+      this.uiObjs.push(this.info, this.sub);
     }
 
     makeButton(x, y, w, h, text, onClick, color = COLORS.btn) {
       const r = this.add.rectangle(x, y, w, h, color).setStrokeStyle(2, 0x0b1620).setInteractive({ useHandCursor: true });
       const t = this.add.text(x, y, text, { fontFamily: 'Georgia, serif', fontSize: '20px', color: '#ffffff' }).setOrigin(0.5);
       r.on('pointerdown', (p, lx, ly, ev) => { ev.stopPropagation(); onClick(); });
+      this.uiObjs.push(r, t);
       return { r, t, base: color };
     }
 
@@ -179,7 +268,7 @@
         const cls = R.SHIP_CLASSES[ship.cls];
         this.info.setText(`Turn ${st.turn}/${st.turnLimit}   ${ship.name} (${cls.name})`);
         this.sub.setText(ship.aground ? 'Aground — cannot move.'
-          : last || `Tap the sea to steer (max ${cls.maxTurn}°/turn). Tap a US ship to switch.`);
+          : last || `Tap sea to steer (max ${cls.maxTurn}°/turn). Drag to pan, pinch to zoom.`);
       }
     }
 
