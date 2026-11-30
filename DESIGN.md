@@ -1,7 +1,7 @@
 # Naval Game — Design Document
 
 **Owner:** Jim Tavares · **Contributors:** Claude, Grok
-**Status:** Prototype playable: map, movement, zoom, visibility, radar, gunfire, the CIC fleet picture and the weapons screen. Last updated 2026-11-30.
+**Status:** Prototype playable: setup screen, two missions (convoy run, intercept) with scoring, either side, CIC fleet picture, weapons screen, gunfire, smoke. Last updated 2026-11-30.
 
 > This file is the single source of truth for the game's design. Code follows this document, not the other way round. When a decision changes, update this file in the same commit as the code.
 
@@ -19,13 +19,15 @@ A web-based, turn-based WWII naval surface battle game — **destroyers and crui
 
 | Area | Decision |
 |---|---|
-| Sides | Always Americans vs Japanese |
-| Ships | Destroyers, light cruisers, heavy cruisers. **No battleships.** |
+| Sides | Always Americans vs Japanese. The player chooses which side to play; the computer plays the other. |
+| Ships | Destroyers, light cruisers, heavy cruisers, plus unarmed **transports** in convoy missions. **No battleships.** |
 | Map | Free movement (no hex grid) |
 | Map layout | Sides enter from left and right. Island barriers **always** along top and bottom edges. Optional islands mid-map. |
 | Speed | Three speed settings (plus Stop) |
 | Turns | Simultaneous: both sides give orders, then all ships move at once |
-| Game length | Ends on a **turn-limit play clock** |
+| Game length | Ends on a **turn-limit play clock** (per mission: 30–36 turns), or earlier once the mission is decided |
+| Goals | Every battle is a **mission** with different goals for each side and **victory points** (§9) |
+| Setup | A **setup screen** before turn 1 picks mission, side and visibility; all three are locked for the battle |
 | Visibility | **10 settings**, from cloudless day to darkest night |
 | Battles | Day **and** night (weather, smoke, radar fire, seaplane spotting) |
 | Aircraft | Limited to **seaplanes** for spotting and flares |
@@ -41,16 +43,16 @@ Each side keeps its historical edge, **dulled for balance** — the edge should 
 | Side | Edge |
 |---|---|
 | Japanese | Better torpedoes; better gunnery (+10% hit chance, see §7) |
-| Americans | Better radar (360-unit radar, radar fire; see §6–7) |
+| Americans | Better radar (800-unit radar, radar fire; see §6–7) |
 
-**Balancing the torpedo edge:** mid-map islands players can hide behind. Torpedo superiority is a known balance risk; islands are the primary counter. Exact numbers are tuned in playtesting (see §12).
+**Balancing the torpedo edge:** mid-map islands players can hide behind. Torpedo superiority is a known balance risk; islands are the primary counter. Exact numbers are tuned in playtesting (see §13).
 
 ## 4. Map
 
-- Playing area: 1200 × 700 map units.
+- Playing area: **2400 × 1400** map units (doubled on 2026-11-30 so there is time to maneuver and fire at long range before ships close).
 - North and south island strips are fixed and impassable. A ship whose path enters land **runs aground** and can no longer move.
-- Mid-map islands: optional per scenario. They block movement, eyesight **and radar**. The default scenario has two.
-- Map edges (left/right): currently ships stop at the edge. *Open: should leaving the map count as disengaging?*
+- **Four mid-map islands** create several passages. They block movement, eyesight **and radar**.
+- Map edges: ships stop at the edge, except where a mission's **exit line** lets a side leave and score (§9).
 
 ## 5. Ships and movement
 
@@ -61,13 +63,16 @@ Current prototype values (all tunable):
 | Destroyer (DD) | 75° |
 | Light cruiser (CL) | 55° |
 | Heavy cruiser (CA) | 45° |
+| Transport (AP) | 35° · top speed Half |
 
 | Speed | Distance per turn |
 |---|---|
 | Stop | 0 |
-| Slow | 40 |
-| Half | 80 |
-| Full | 120 |
+| Slow | 30 |
+| Half | 60 |
+| Full | 90 |
+
+Speeds were cut by a quarter on 2026-11-30 (from 40/80/120) while sensor and gun ranges grew, so the gap between first contact and close-range fighting lasts several turns.
 
 - The player sets a **desired heading** and a **speed**. The ship turns toward that heading as it moves, limited by its max turn, so it travels in an arc.
 - The planned path is shown before the turn ends; it turns **red** if it would run aground.
@@ -78,12 +83,13 @@ Settled 2026-11-30.
 
 | Rule | Detail |
 |---|---|
-| Sighting range | Straight 10-step scale: **600 units** at level 1 (cloudless day, about half the map) down to **60** at level 10 (darkest night). |
+| Sighting range | Straight 10-step scale: **1000 units** at level 1 (cloudless day) down to **100** at level 10 (darkest night). |
 | Levels | 1 Cloudless day · 2 Clear day · 3 Hazy day · 4 Overcast day · 5 Dusk · 6 Moonlit night · 7 Half-moon night · 8 Cloudy night · 9 Dark night · 10 Darkest night. Levels 5–10 count as night. |
-| Ship size | Cruisers are spotted a bit farther out: heavy cruiser ×1.15, light cruiser ×1.1, destroyer ×1.0. |
+| Ship size | Bigger ships are spotted farther out: heavy cruiser and transport ×1.15, light cruiser ×1.1, destroyer ×1.0. |
 | Wake | Faster ships are easier to see: Stop ×0.85, Slow ×0.9, Half ×1.0, Full ×1.2. |
-| American radar | Detects ships out to **360 units**, day or night, but only as an **unknown "radar contact"**. Eyes are needed to identify. Radar outranges eyes from Dusk (level 5) onward. Japanese have no radar. |
+| American radar | Detects ships out to **800 units**, day or night, but only as an **unknown "radar contact"**. Eyes are needed to identify. Radar outranges eyes from Dusk (level 5) onward. Japanese have no radar. |
 | Islands | Block eyes and radar completely (line of sight). |
+| Smoke | Blocks **eyes only**, not radar (§9). |
 | Shared picture | All my ships pool what they detect instantly (perfect communications, for now). A ship is detected if **any** of my ships can see it or hold it on radar. |
 | Identification | Contacts are identified in stages. **Radar:** always "unidentified". **By eye:** beyond 75% of eyesight range = "unidentified ship"; within 75% = **type** (cruiser or destroyer); within 50% = **name** (e.g. Chokai, heavy cruiser). The best level is kept while the contact is tracked without a break; a contact found again after being lost starts over. |
 | Tracking | Each contact keeps its last 8 sightings (position and turn). |
@@ -104,14 +110,14 @@ Settled 2026-11-30.
 |---|---|
 | Targeting | On the **weapons screen** (§8): pick a ship, then Target a contact in the guns table or click it on the map. Hold fire clears it. The target stays set until changed or sunk. No target = hold fire (stay hidden at night). |
 | What can be shot | Japanese: only ships they can **see**. Americans: ships they can see, **or radar contacts** at a penalty (radar fire). Needs line of sight (islands block shots). |
-| Gun range | Destroyer **250**, light cruiser **300**, heavy cruiser **400**. |
+| Gun range | Destroyer **300**, light cruiser **400**, heavy cruiser **500**. Transports are unarmed. |
 | Salvo | Each ship fires once per turn: destroyer 1 shot, light cruiser 2, heavy cruiser 3. Each hit does 1 damage. |
-| Hit chance per shot | 75% at point-blank, falling in a straight line to 25% at max range; then × (1 − 4% per visibility level above 1); × 0.8 if the target is at Full speed; × 0.85 if the firing ship is at Full speed; × 0.6 for radar fire; Japanese × 1.1 (gunnery edge, dulled). Limited to 2–95%. |
-| Hit points | Destroyer **3**, light cruiser **5**, heavy cruiser **7**. |
+| Hit chance per shot | **90%** at point-blank, falling in a straight line to **30%** at max range; then × (1 − 3% per visibility level above 1); × 0.85 if the target is at Full speed; × 0.9 if the firing ship is at Full speed; × 0.65 for radar fire; Japanese × 1.1 (gunnery edge, dulled). Limited to 2–95%. (Raised on 2026-11-30: close-range fire was too inaccurate.) |
+| Hit points | Destroyer **3**, light cruiser **5**, heavy cruiser **7**, transport **4**. |
 | Damage effects | At half hit points or less, a ship can't make Full speed. At 0 it sinks. |
 | Timing | Ships move → spotting → **everyone fires at once** → damage lands. A ship sunk this turn still fires. |
 | On screen | Shells, white splashes for misses, orange bursts for hits. The dashboard's *Last turn* card and the combat log list each salvo's hits and odds. Gun ranges, target lines and hit chances appear only on the weapons screen. |
-| End of battle | If one side loses every ship, the battle ends at once with a victory. Otherwise it ends at the turn limit. |
+| End of battle | See §9: by victory points when the mission is decided, one side has no ships left, or the clock runs out. |
 
 Dice are seeded and stored in the game state, so a battle can be replayed exactly.
 
@@ -138,30 +144,64 @@ Dashboard (fleet picture): Battle (turn, visibility, End Turn) · the four layer
 - **Torpedoes:** placeholder for destroyers until the torpedo rules are designed; cruisers show "no torpedo tubes".
 - On the map: the selected ship's **gun range** (red), dashed **target lines**, and each contact's **hit chance**. None of these appear on the fleet picture.
 
-**Rendering.** Full screen pixel density; ship art drawn 8× oversize; lines and labels keep a constant on-screen size at any zoom; coverage layers drawn at 2 pixels per map unit.
+**Setup screen.** Shown before every battle: **Mission** (convoy run and intercept playable; bombardment raid, breakout, hold the strait and rescue shown as "coming"), **Side** (Americans or Japanese), **Conditions** (visibility 1–10), and the mission briefing. **Start battle** locks all three. After the battle, **New battle** returns here.
 
-**Keyboard.** Enter = end turn · W = weapons screen · Esc = back · V / R / E / C = layers · 1–4 = speed · Tab = next ship · F = fit map · D = dashboard · +/− = zoom.
+**Mission card** (top of the dashboard): mission and side, turn and clock, conditions, your objective, **score (you vs enemy)**, and the objective ships' tally (through · sunk · at sea). At the end it shows Victory, Defeat or Draw.
 
-## 9. Turn sequence
+**Smoke** is ordered from the Selected ship card ("Lay smoke this turn · N left", key **S**). Smoke clouds are drawn on the map in grey and cast their own blind shadows in the Visual layer.
 
-1. Both sides give orders (heading, speed; later: fire, torpedoes, smoke).
-2. **End Turn** — all ships move simultaneously.
-3. Spotting check (both sides) → gunfire (simultaneous) → damage → spotting again (gun flashes). *(Planned)* Torpedo movement and hits.
-4. Turn counter advances. Game ends at the turn limit (currently 20).
+**Japanese side.** The Radar layer is greyed out (no radar); the weapons screen only offers targets in sight.
 
-## 10. Planned systems (in build order)
+**Crowding.** At low zoom only the selected ship of my own fleet carries a name and speed label; zoom in past 1.8× to label all of them. The mission's exit line and zone are drawn in green with "your goal" or "enemy goal".
+
+**Rendering.** Full screen pixel density; ship art drawn 8× oversize and shown 1.5× life size so ships read on the bigger map; lines and labels keep a constant on-screen size at any zoom; coverage layers drawn at 1 pixel per map unit.
+
+**Keyboard.** Enter = end turn · W = weapons screen · Esc = back · S = smoke · V / R / E / C = layers · 1–4 = speed · Tab = next ship · F = fit map · D = dashboard · +/− = zoom.
+
+## 9. Missions, scoring and smoke
+
+Settled 2026-11-30.
+
+**Missions.** Chosen on the setup screen. Each gives the two sides different goals.
+
+| Mission | Status | Americans | Japanese | Clock |
+|---|---|---|---|---|
+| **Convoy run** | Playable | Escort 3 transports (with Helena, Fletcher, O'Bannon) from the west to the **eastern anchorage** (east of x 2100). | Raid with Chokai, Yudachi, Murasame; sink the transports. Their start position varies (north, centre or south passage). | 36 turns |
+| **Intercept** | Playable | Stop the force with San Francisco, Helena, Fletcher, O'Bannon. | Get Chokai, Sendai, Yudachi and Murasame across the **escape line** (west of x 100). Their start lane varies. | 30 turns |
+| Bombardment raid | Coming | Shell a target on an island for several turns, then escape. | | |
+| Breakout | Coming | A damaged force must escape past a stronger hunter. | | |
+| Hold the strait | Coming | Control the water between two islands at the end. | | |
+| Rescue | Coming | Reach a point, stop to pick up survivors, get out. | | |
+
+**Victory points.** Sinking: transport 3, destroyer 1, light cruiser 2, heavy cruiser 3 (to the side that sinks it). Getting through the exit line: transport 3, destroyer 2, light cruiser 3, heavy cruiser 4 (to the side whose ship gets through; the ship leaves the map). The battle ends when every objective ship is through or sunk, when one side has no ships left, or when the clock runs out. **Higher score wins**; equal is a draw.
+
+**Smoke.** Each warship can lay smoke **3 times per battle**. Order it before ending the turn; the ship leaves a trail of smoke along that turn's path. Smoke **blocks eyesight, not radar**, so radar contacts and American radar fire still work through it. Each cloud lasts **3 turns** and spreads as it thins. A ship inside or behind smoke cannot be seen by eye.
+
+**Computer opponent** (placeholder until the Claude/Grok AI). Plays its mission role using only what its own side knows: escort (transports steam east, warships screen between the convoy and the nearest threat), raider (hunts transports, sweeps the convoy route), runner (runs for the escape line, swinging away from nearby hunters), hunter (closes on contacts or estimates, otherwise guards the passages). It targets transports first, then the best odds, and lays smoke when damaged with an enemy close.
+
+**Balance check** (computer vs computer, 60 games each, 2026-11-30): convoy run is close to even by day and at night; intercept favours the Americans by day (radar plus long sight) and the Japanese at night. First shots come 2–5 turns after first contact.
+
+## 10. Turn sequence
+
+1. Both sides give orders (heading, speed, target, smoke; later: torpedoes).
+2. **End Turn** — all ships move simultaneously; smoke is laid along the path.
+3. Ships across their exit line leave the map and score.
+4. Spotting check (both sides) → gunfire (simultaneous) → damage → spotting again (gun flashes). *(Planned)* Torpedo movement and hits.
+5. Turn counter advances. The battle ends as in §9.
+
+## 11. Planned systems (in build order)
 
 1. ✅ **Map and movement** — done.
 2. ✅ **Zoom and pan** — done (pinch / wheel / buttons, drag to pan, fit-to-view).
 3. ✅ **Visibility** — done (see §6).
 4. ✅ **Gunfire** — done (see §7).
 5. **Torpedoes** — slow objects that travel across the map over several turns; Japanese range/speed edge.
-6. **Smoke, weather, seaplanes, flares.**
-7. **Scoring and win condition** at the turn limit.
+6. ✅ **Smoke** — done (§9). **Weather, seaplanes, flares** — later.
+7. ✅ **Missions and scoring** — convoy run and intercept done (§9); four more missions to come.
 8. **AI opponent** via Claude/Grok API (needs a small backend to hold the API key).
 9. Later: human vs human online.
 
-## 11. Code architecture
+## 12. Code architecture
 
 - `rules.js` — **all game rules**, as plain data and pure functions. No drawing code. The game state is plain JSON so it can be saved, replayed, or sent to an AI opponent.
 - `main.js` — the battle map: Phaser drawing (including the coverage layers), animation and map input. Never contains game rules.
@@ -170,24 +210,24 @@ Dashboard (fleet picture): Battle (turn, visibility, End Turn) · the four layer
 - `index.html` — page layout; loads Phaser, then `rules.js`, `ui.js`, `main.js`. Runs by double-clicking; no server needed.
 - **Rule:** tunable numbers (speeds, turn rates, ranges, nationality edges) live in one place in `rules.js` so they can be changed between playtests.
 - `window.game` exposes the running Phaser game for debugging and automated tests.
-- The Japanese side is currently a **placeholder script** (steers at the nearest US ship) for testing only.
+- The computer side is a **placeholder script** that plays its mission role (§9) until the Claude/Grok AI is built.
 
-## 12. Open questions
+## 13. Open questions
 
 - Exact size of each nationality edge (e.g. Japanese torpedoes run ~20% farther rather than double?).
-- Scoring: ships sunk, ships surviving, objectives held, or a mix?
-- Turn limit length and how many turns a 30–60 minute game needs.
+- Do 30–36 turn clocks fit a 30–60 minute game? Check in playtesting.
 - Shore guns — in or out?
 - PT boats and submarines — in or out?
-- Leaving the map: disengage, or not allowed?
 - Number of ships per side in a standard scenario.
 - **Identification ranges** (75% for type, 50% for name) are first guesses; tune in playtesting.
 - **Communications delay** between ships as a difficulty setting (today the shared picture is instant).
 - **Estimates inside the seen area:** an estimate can project into water my ships can see; the enemy is plainly not there, which tells the player it turned. Keep, or clip estimates to blind water?
 - **Look:** style A (dark CIC) is built. Style B (plotting table, paper and grease pencil) exists only as a mockup.
-- **Starting lineup balance:** the test scenario is US light cruiser + destroyer vs Japanese heavy cruiser + destroyer. With gunfire in, the heavy cruiser's range and hit points make the Japanese side much stronger. In computer-vs-computer test runs the Japanese won almost every decided battle. Needs an even lineup or a US advantage elsewhere.
+- **Mission balance:** intercept swings with day/night (see §9 balance check). Tune lineups or victory points per mission after playtesting.
+- **Ship collisions:** ships can pass through each other.
+- **Order and details of the four remaining missions.**
 
-## 13. Decision log
+## 14. Decision log
 
 | Date | Decision |
 |---|---|
@@ -202,8 +242,9 @@ Dashboard (fleet picture): Battle (turn, visibility, End Turn) · the four layer
 | 2026-11-30 | Gunfire rules settled and built (§7) |
 | 2026-11-30 | UI overhaul: right-hand dashboard, every overlay switchable (default off for rings and lines), targeting mode, full-resolution rendering |
 | 2026-11-30 | Rethink: CIC fleet picture with visual / radar / estimate / course layers and island shadows; weapons moved to their own screen; identification in stages (unidentified → type → name); dead-reckoning estimates for lost contacts (§6, §8) |
+| 2026-11-30 | Jim's playtest feedback: too fast, too inaccurate up close, not fun without a goal. Map doubled, speeds cut, ranges lengthened, hit chances raised; setup screen; missions with victory points (convoy run, intercept); play either side; smoke screens (§4–§9) |
 
-## 14. How we work (Jim, Claude, Grok)
+## 15. How we work (Jim, Claude, Grok)
 
 - Jim owns all design decisions.
 - Claude and Grok both read this file before suggesting or changing anything.

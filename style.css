@@ -143,3 +143,28 @@ h2.sec { font-size: 16px; color: var(--ink); margin: 0; }
 button.targeted { background: var(--danger); border-color: #e0664c; color: #fff; }
 .seg3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; flex: 1; }
 @media (max-width: 760px) { #app.weapons { grid-template-columns: 1fr; } }
+
+/* ---------- setup screen ---------- */
+#setup { position: fixed; inset: 0; z-index: 50; background: rgba(4, 9, 14, 0.82); display: grid; place-items: center; padding: 16px; overflow-y: auto; }
+#setup[hidden] { display: none; }
+.setup-box { width: min(760px, 100%); background: var(--panel); border: 1px solid #3a5670; border-radius: 12px; padding: 22px 24px; box-shadow: 0 24px 80px rgba(0,0,0,.6); }
+.setup-box h1 { margin: 0 0 6px; font-size: 28px; font-weight: normal; }
+.setup-box h2 { font-size: 13px; color: var(--muted); font-weight: normal; margin: 16px 0 8px; }
+.mgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.mgrid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mcard { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 10px 12px; min-height: 76px; position: relative; }
+.mcard b { font-size: 16px; font-weight: normal; }
+.mcard .small { color: var(--muted); }
+.mcard.on { background: #2a2414; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.mcard.on .small { color: var(--ink); }
+.mcard .soon { position: absolute; top: 8px; right: 8px; font-size: 11px; border: 1px solid currentColor; border-radius: 9px; padding: 0 6px; }
+.setup-box select { font-size: 16px; padding: 8px; }
+.setup-box .primary { margin-top: 14px; }
+@media (max-width: 600px) { .mgrid { grid-template-columns: 1fr 1fr; } }
+
+/* ---------- mission card and smoke ---------- */
+.score { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.score > div { background: #0f1e2b; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; display: flex; justify-content: space-between; align-items: baseline; }
+.score b { font-size: 20px; font-weight: normal; }
+button.smoke.on { background: #5b6470; border-color: #c3ccd4; color: #fff; }
+.mcard.on, .mcard.on b { color: var(--ink); }

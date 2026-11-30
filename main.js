@@ -4,10 +4,11 @@
   'use strict';
   const R = window.Rules;
   const App = window.App;
-  const PLAYER = App.PLAYER;
+  let PLAYER = 'US'; // set from the setup screen when the battle starts
   const MAP_W = R.MAP.width, MAP_H = R.MAP.height;
   const TEX = 8;   // ship art is drawn 8x larger than shown, so it stays sharp when zoomed in
-  const COV = 2;   // coverage layers are drawn at 2 pixels per map unit
+  const SHIP_SCALE = 1.5; // ships drawn a little larger than life so they read on the big map
+  const COV = 1;   // coverage layers are drawn at 1 pixel per map unit
 
   const COLORS = {
     sea: 0x1d3b53, grid: 0x2b5175, land: 0x5b6b3a, landEdge: 0xc8b77a,
@@ -21,6 +22,7 @@
 
     create() {
       App.scene = this;
+      PLAYER = App.PLAYER;
       this.dpr = App.dpr;
       this.userZoom = 1;
       this.wakes = {};
@@ -32,7 +34,9 @@
       this.landGfx = this.add.graphics();
       this.coastGfx = this.add.graphics();
       this.makeCoverageLayers();
+      this.exitGfx = this.add.graphics();
       this.wakeGfx = this.add.graphics();
+      this.smokeGfx = this.add.graphics();
       this.estGfx = this.add.graphics();
       this.planGfx = this.add.graphics();
       this.weapGfx = this.add.graphics();
@@ -42,7 +46,7 @@
       this.shipSprites = {};
       this.labels = {};
       for (const s of App.state.ships) {
-        this.shipSprites[s.id] = this.add.image(s.x, s.y, `${s.side}-${s.cls}`).setAngle(s.heading).setScale(1 / TEX);
+        this.shipSprites[s.id] = this.add.image(s.x, s.y, `${s.side}-${s.cls}`).setAngle(s.heading).setScale(SHIP_SCALE / TEX);
         this.labels[s.id] = this.makeText(s.side === PLAYER ? '#d7e6f3' : '#f0c9c0');
         this.wakes[s.id] = [{ x: s.x, y: s.y }];
       }
@@ -57,6 +61,7 @@
         this.estText[s.id] = this.makeText('#ff9f80', 12);
       }
       this.shotGfx = this.add.graphics();
+      this.exitText = this.makeText('#9ff0c6', 13, true);
 
       this.drawStatic();
       this.setupInput();
@@ -76,7 +81,7 @@
     }
     allTexts() {
       return [...Object.values(this.labels), ...Object.values(this.contactText), ...Object.values(this.aimText),
-        ...Object.values(this.estText), ...Object.values(this.planText)];
+        ...Object.values(this.estText), ...Object.values(this.planText), this.exitText];
     }
 
     // n screen (CSS) pixels expressed in map units at the current zoom
@@ -96,7 +101,11 @@
           g.lineStyle(0.6 * k, 0x6c8297, 0.8).lineBetween(4 * k, (B / 2) * k, L * 0.9 * k, (B / 2) * k);
           g.fillStyle(0x2a3a48, 1).fillRect(L * 0.38 * k, (B / 2 - 2.6) * k, L * 0.2 * k, 5.2 * k);
           g.fillStyle(0x3a4a58, 1).fillCircle(L * 0.33 * k, (B / 2) * k, 1.5 * k).fillCircle(L * 0.6 * k, (B / 2) * k, 1.5 * k);
-          const turrets = cls === 'DD' ? [0.75, 0.2] : cls === 'CL' ? [0.8, 0.7, 0.22, 0.12] : [0.82, 0.71, 0.18];
+          const turrets = cls === 'DD' ? [0.75, 0.2] : cls === 'CL' ? [0.8, 0.7, 0.22, 0.12] : cls === 'CA' ? [0.82, 0.71, 0.18] : [];
+          if (cls === 'AP') { // cargo hatches instead of guns
+            g.fillStyle(0x4a5866, 1);
+            for (const t of [0.16, 0.28, 0.66, 0.78]) g.fillRect(L * t * k, (B / 2 - 3) * k, L * 0.08 * k, 6 * k);
+          }
           g.fillStyle(0x24323f, 1);
           for (const t of turrets) g.fillCircle(L * t * k, (B / 2) * k, 2.1 * k);
           if (side === 'IJN') g.fillStyle(COLORS.ijnMark, 1).fillCircle(L * 0.48 * k, (B / 2) * k, 1.6 * k);
@@ -143,13 +152,13 @@
     }
 
     // Area any of my ships covers out to `range`, minus the shadow each island casts away from that ship.
-    drawCoverageMask(range) {
+    drawCoverageMask(range, eyes) {
       const st = App.state, mask = this.covMask.getContext('2d'), tmp = this.covTmp.getContext('2d');
       const w = this.covMask.width, h = this.covMask.height, FAR = 4000;
       mask.globalCompositeOperation = 'source-over';
       mask.clearRect(0, 0, w, h);
       for (const s of st.ships) {
-        if (s.side !== PLAYER || s.sunk || range <= 0) continue;
+        if (s.side !== PLAYER || !R.inPlay(s) || range <= 0) continue;
         tmp.globalCompositeOperation = 'source-over';
         tmp.clearRect(0, 0, w, h);
         tmp.fillStyle = '#fff';
@@ -165,6 +174,16 @@
             tmp.lineTo(pb[0] * COV, pb[1] * COV); tmp.lineTo(pa[0] * COV, pa[1] * COV); tmp.closePath();
             tmp.fill();
           }
+        }
+        if (eyes) for (const p of st.smoke) { // smoke hides what lies behind it from this ship
+          const r = R.smokeRadius(p, st.turn), dx = p.x - s.x, dy = p.y - s.y, d = Math.hypot(dx, dy);
+          tmp.beginPath(); tmp.arc(p.x * COV, p.y * COV, r * COV, 0, Math.PI * 2); tmp.fill();
+          if (d <= r) continue;
+          const th = Math.atan2(dy, dx), a = Math.asin(r / d), t = Math.sqrt(d * d - r * r);
+          const t1 = [s.x + Math.cos(th - a) * t, s.y + Math.sin(th - a) * t], t2 = [s.x + Math.cos(th + a) * t, s.y + Math.sin(th + a) * t];
+          const f1 = this.project(s, t1, FAR), f2 = this.project(s, t2, FAR);
+          tmp.beginPath(); tmp.moveTo(t1[0] * COV, t1[1] * COV); tmp.lineTo(t2[0] * COV, t2[1] * COV);
+          tmp.lineTo(f2[0] * COV, f2[1] * COV); tmp.lineTo(f1[0] * COV, f1[1] * COV); tmp.closePath(); tmp.fill();
         }
         mask.drawImage(this.covTmp, 0, 0);
       }
@@ -209,10 +228,12 @@
 
     updateCoverage() {
       const st = App.state;
-      this.drawCoverageMask(R.sightRange(st.visibility));
+      this.drawCoverageMask(R.sightRange(st.visibility), true);
       this.paintLayer(this.visTex, 0.6, '#cfe6ff', 0.07, 'rgba(242, 247, 251, 0.95)');
-      this.drawCoverageMask(R.RADAR[PLAYER]);
-      this.paintLayer(this.radTex, 0.45, '#45e09a', 0.14, 'rgba(69, 224, 154, 0.95)');
+      if (R.RADAR[PLAYER] > 0) {
+        this.drawCoverageMask(R.RADAR[PLAYER], false);
+        this.paintLayer(this.radTex, 0.45, '#45e09a', 0.14, 'rgba(69, 224, 154, 0.95)');
+      }
     }
 
     // ---------- camera: fit the map, then user zoom on top ----------
@@ -298,7 +319,7 @@
       const ship = App.selected();
       // 1. Click on one of my ships selects it (both screens)
       for (const s of st.ships) {
-        if (s.side !== PLAYER || s.sunk) continue;
+        if (s.side !== PLAYER || !R.inPlay(s)) continue;
         if (Math.hypot(s.x - wp.x, s.y - wp.y) < Math.max(this.px(22), R.SHIP_CLASSES[s.cls].length / 2 + 4)) {
           App.selectedId = s.id; App.changed(); return;
         }
@@ -315,7 +336,7 @@
         return;
       }
       // 3. Fleet picture: click the sea to steer the selected ship
-      if (!ship || ship.sunk || ship.aground) return;
+      if (!ship || !R.inPlay(ship) || ship.aground) return;
       R.setOrders(st, ship.id, { heading: R.headingTo(ship.x, ship.y, wp.x, wp.y) });
       if (ship.orders.speed === 'stop') R.setOrders(st, ship.id, { speed: 'slow' });
       App.changed();
@@ -325,15 +346,15 @@
     refresh() {
       if (!this.planGfx) return;
       const st = App.state, S = App.settings, px = (n) => this.px(n);
-      if (App.selected() && App.selected().sunk) {
-        const next = st.ships.find((x) => x.side === PLAYER && !x.sunk);
+      if (App.selected() && !R.inPlay(App.selected())) {
+        const next = st.ships.find((x) => x.side === PLAYER && R.inPlay(x));
         App.selectedId = next ? next.id : null;
       }
       const ship = App.selected();
       const weapons = App.screen === 'weapons';
       const active = !App.busy && !st.over;
       const contacts = st.contacts[PLAYER];
-      const mine = st.ships.filter((s) => s.side === PLAYER && !s.sunk);
+      const mine = st.ships.filter((s) => s.side === PLAYER && R.inPlay(s));
 
       // grid and coastlines (line widths stay constant on screen)
       this.gridGfx.clear();
@@ -347,7 +368,27 @@
 
       // sensor layers
       this.visImg.setVisible(!!S.vis);
-      this.radImg.setVisible(!!S.radar);
+      this.radImg.setVisible(!!S.radar && R.RADAR[PLAYER] > 0);
+
+      // mission exit zone (destination / escape line)
+      const ex = R.MISSIONS[st.mission].exit;
+      this.exitGfx.clear();
+      if (ex) {
+        const x0 = ex.dir === 'east' ? ex.x : 0, w = ex.dir === 'east' ? MAP_W - ex.x : ex.x;
+        this.exitGfx.fillStyle(0x45e09a, 0.08).fillRect(x0, 0, w, MAP_H);
+        this.dashedLine(this.exitGfx, ex.x, 0, ex.x, MAP_H, 0x45e09a, 0.7);
+        const mineGoal = ex.side === PLAYER;
+        this.exitText.setText(`${ex.label}\n${mineGoal ? 'your goal' : 'enemy goal'}`).setAlign('center')
+          .setPosition(ex.dir === 'east' ? ex.x + w / 2 : ex.x + px(70), MAP_H / 2).setVisible(true);
+      }
+
+      // smoke screens
+      this.smokeGfx.clear();
+      for (const p of st.smoke) {
+        const age = st.turn - p.turn, r = R.smokeRadius(p, st.turn);
+        this.smokeGfx.fillStyle(0xb9c0c6, 0.42 - 0.1 * age).fillCircle(p.x, p.y, r);
+        this.smokeGfx.fillStyle(0xdfe3e6, 0.18 - 0.04 * age).fillCircle(p.x - r * 0.2, p.y - r * 0.2, r * 0.6);
+      }
 
       // planned courses (fleet picture only)
       this.planGfx.clear();
@@ -362,7 +403,7 @@
         const end = plan.points[plan.points.length - 1];
         this.planGfx.fillStyle(col, sel ? 1 : 0.6).fillCircle(end.x, end.y, px(4.5));
         const sp = s.orders.speed;
-        this.planText[s.id].setText(plan.grounded ? 'aground!' : sp[0].toUpperCase() + sp.slice(1))
+        if (sel || plan.grounded) this.planText[s.id].setText(plan.grounded ? 'aground!' : sp[0].toUpperCase() + sp.slice(1))
           .setPosition(end.x + px(16), end.y - px(18)).setVisible(true);
       }
 
@@ -388,16 +429,17 @@
       for (const s of st.ships) {
         const spr = this.shipSprites[s.id], lab = this.labels[s.id];
         const c = contacts[s.id];
-        const seen = !s.sunk && (s.side === PLAYER || (c && c.status === 'visual'));
+        const seen = R.inPlay(s) && (s.side === PLAYER || (c && c.status === 'visual'));
         spr.setVisible(seen);
         if (s.side !== PLAYER && c) {
-          const key = c.id >= 1 ? `${s.side}-${s.cls}` : 'UNKNOWN';
+          const key = c.ident >= 1 ? `${s.side}-${s.cls}` : 'UNKNOWN';
           if (spr.texture.key !== key) spr.setTexture(key);
         }
-        if (s.hp <= s.maxHp / 2 && !s.sunk) spr.setTint(s.aground ? 0xb07050 : 0xe0a080);
+        if (s.hp <= s.maxHp / 2 && R.inPlay(s)) spr.setTint(s.aground ? 0xb07050 : 0xe0a080);
         const parts = [];
-        if (S.names) parts.push(s.side === PLAYER ? s.name : R.contactName(st, PLAYER, s.id));
-        if (S.hp && s.hp < s.maxHp && (s.side === PLAYER || (c && c.id >= 2))) parts.push(`${s.hp}/${s.maxHp}`);
+        const crowded = this.userZoom < 1.8 && s.side === PLAYER && !(ship && s.id === ship.id);
+        if (S.names && !crowded) parts.push(s.side === PLAYER ? s.name : R.contactName(st, PLAYER, s.id));
+        if (S.hp && !crowded && s.hp < s.maxHp && (s.side === PLAYER || (c && c.ident >= 2))) parts.push(`${s.hp}/${s.maxHp}`);
         lab.setText(parts.join('  ')).setVisible(seen && parts.length > 0);
         if (!this.animating) { spr.setPosition(s.x, s.y).setAngle(s.heading); lab.setPosition(s.x, s.y + px(14)); }
       }
@@ -405,7 +447,7 @@
       // wakes
       this.wakeGfx.clear();
       if (S.wakes) for (const s of st.ships) {
-        if (s.sunk) continue;
+        if (!R.inPlay(s)) continue;
         if (s.side !== PLAYER && !(contacts[s.id] && contacts[s.id].status === 'visual')) continue;
         const pts = this.wakes[s.id];
         for (let i = 1; i < pts.length; i++) {
@@ -476,7 +518,7 @@
     endTurn() {
       const st = App.state;
       if (App.busy || st.over) return;
-      R.scriptedOrders(st, 'IJN'); // placeholder opponent
+      R.scriptedOrders(st, PLAYER === 'US' ? 'IJN' : 'US'); // computer opponent plays the other side
       const { paths, shots } = R.resolveTurn(st);
       App.history.push({ turn: st.turn - 1, lines: st.lastReport.slice() });
       App.busy = true;
@@ -551,26 +593,28 @@
     }
   }
 
-  // ---------- start: render at the screen's full pixel density ----------
-  const host = document.getElementById('map');
-  const dpr = (App.dpr = Math.min(window.devicePixelRatio || 1, 3));
-  const size = () => ({ w: Math.max(200, host.clientWidth), h: Math.max(150, host.clientHeight) });
-  const s0 = size();
-  window.game = new Phaser.Game({ // exposed for debugging and automated tests
-    type: Phaser.AUTO,
-    parent: 'map',
-    backgroundColor: '#0b1620',
-    width: Math.round(s0.w * dpr),
-    height: Math.round(s0.h * dpr),
-    antialias: true,
-    scale: { mode: Phaser.Scale.NONE, zoom: 1 / dpr },
-    scene: [Battle],
-  });
-  new ResizeObserver(() => {
-    if (!window.game.isBooted || !window.game.canvas) return;
-    const { w, h } = size();
-    if (Math.round(w * dpr) !== window.game.scale.width || Math.round(h * dpr) !== window.game.scale.height) {
-      window.game.scale.resize(Math.round(w * dpr), Math.round(h * dpr));
-    }
-  }).observe(host);
+  // ---------- start: called by the setup screen. Renders at the screen's full pixel density ----------
+  App.startGame = function () {
+    const host = document.getElementById('map');
+    const dpr = (App.dpr = Math.min(window.devicePixelRatio || 1, 3));
+    const size = () => ({ w: Math.max(200, host.clientWidth), h: Math.max(150, host.clientHeight) });
+    const s0 = size();
+    window.game = new Phaser.Game({ // exposed for debugging and automated tests
+      type: Phaser.AUTO,
+      parent: 'map',
+      backgroundColor: '#0b1620',
+      width: Math.round(s0.w * dpr),
+      height: Math.round(s0.h * dpr),
+      antialias: true,
+      scale: { mode: Phaser.Scale.NONE, zoom: 1 / dpr },
+      scene: [Battle],
+    });
+    new ResizeObserver(() => {
+      if (!window.game.isBooted || !window.game.canvas) return;
+      const { w, h } = size();
+      if (Math.round(w * dpr) !== window.game.scale.width || Math.round(h * dpr) !== window.game.scale.height) {
+        window.game.scale.resize(Math.round(w * dpr), Math.round(h * dpr));
+      }
+    }).observe(host);
+  };
 })();
