@@ -15,7 +15,7 @@
     constructor() { super('battle'); }
 
     create() {
-      this.state = R.createGame();
+      this.state = R.createGame(6);
       this.selectedId = 'us1';
       this.animating = false;
       this.wakes = {}; // ship id -> array of past points
@@ -23,6 +23,9 @@
       this.makeShipTextures();
       this.drawSea();
       this.drawIslands();
+      // night/haze overlay over sea and land, under the ships
+      this.dark = this.add.rectangle(W / 2, SEA_H / 2, W, SEA_H, 0x02060c, 0);
+      this.rangeGfx = this.add.graphics();
 
       this.wakeGfx = this.add.graphics();
       this.planGfx = this.add.graphics();
@@ -45,9 +48,20 @@
         this.wakes[s.id] = [{ x: s.x, y: s.y }];
       }
 
+      // markers for enemy radar contacts ("?") and lost contacts (last known position)
+      this.contactGfx = this.add.graphics();
+      this.contactText = {};
+      for (const s of this.state.ships) {
+        if (s.side === PLAYER) continue;
+        this.contactText[s.id] = this.add.text(0, 0, '', {
+          fontFamily: 'Georgia, serif', fontSize: '13px', color: '#e6c9c3',
+        }).setOrigin(0.5, 0).setVisible(false);
+      }
+
       this.uiObjs = [];
       this.buildBar();
       this.buildZoomControls();
+      this.buildVisibilityControl();
       this.setupCameras();
       this.setupInput();
       this.refresh();
@@ -78,6 +92,18 @@
     }
     fitView() { const c = this.cameras.main; c.setZoom(1); c.centerOn(W / 2, SEA_H / 2); this.updateZoomLabel(); }
     updateZoomLabel() { if (this.zoomLabel) this.zoomLabel.setText(`${this.cameras.main.zoom.toFixed(1)}×`); }
+
+    // Visibility picker (top-left). Fixed per battle: can only change before turn 1 ends.
+    buildVisibilityControl() {
+      const b = this.makeButton(150, 30, 270, 40, '', () => {
+        if (this.state.turn !== 1 || this.animating) return;
+        R.setVisibility(this.state, (this.state.visibility % 10) + 1);
+        this.refresh();
+      }, 0x10202e);
+      b.r.setAlpha(0.85);
+      b.t.setFontSize(16);
+      this.visBtn = b;
+    }
 
     buildZoomControls() {
       const x = W - 40;
@@ -195,7 +221,7 @@
     buildBar() {
       this.uiObjs.push(this.add.rectangle(W / 2, SEA_H + BAR_H / 2, W, BAR_H, COLORS.bar));
       this.info = this.add.text(20, SEA_H + 14, '', { fontFamily: 'Georgia, serif', fontSize: '20px', color: '#f1e6c8' });
-      this.sub = this.add.text(20, SEA_H + 48, '', { fontFamily: 'Georgia, serif', fontSize: '15px', color: '#9fb6c8' });
+      this.sub = this.add.text(20, SEA_H + 44, '', { fontFamily: 'Georgia, serif', fontSize: '15px', color: '#9fb6c8', wordWrap: { width: 470 } });
 
       this.speedBtns = {};
       const labels = { stop: 'Stop', slow: 'Slow', half: 'Half', full: 'Full' };
@@ -241,6 +267,43 @@
         this.planGfx.fillStyle(plan.grounded ? 0xff5a4a : COLORS.plan, sel ? 0.9 : 0.4).fillCircle(end.x, end.y, 4);
       }
 
+      // darkness overlay
+      this.dark.setFillStyle(0x02060c, ((st.visibility - 1) / 9) * 0.6);
+
+      // selected ship's eyesight and radar range
+      this.rangeGfx.clear();
+      if (ship && !st.over) {
+        const eye = R.sightRange(st.visibility);
+        this.rangeGfx.lineStyle(1.5, 0xf1e6c8, 0.35).strokeCircle(ship.x, ship.y, eye);
+        const radar = R.RADAR[ship.side];
+        if (radar > eye) this.rangeGfx.lineStyle(1.5, 0x6fe0a8, 0.4).strokeCircle(ship.x, ship.y, radar);
+      }
+
+      // enemy ships: visible only when spotted
+      this.contactGfx.clear();
+      const contacts = st.contacts[PLAYER];
+      for (const s of st.ships) {
+        if (s.side === PLAYER) continue;
+        const c = contacts[s.id], txt = this.contactText[s.id];
+        const seen = c && c.status === 'visual';
+        this.shipSprites[s.id].setVisible(seen);
+        this.labels[s.id].setVisible(seen);
+        txt.setVisible(false);
+        if (!c || seen) continue;
+        if (c.status === 'radar') {
+          this.contactGfx.lineStyle(2, 0x6fe0a8, 0.9).strokeCircle(c.x, c.y, 11);
+          this.contactGfx.fillStyle(0x6fe0a8, 0.9).fillCircle(c.x, c.y, 3);
+          txt.setText('radar contact').setPosition(c.x, c.y + 14).setColor('#9ff0c6').setVisible(true);
+        } else { // lost
+          this.contactGfx.lineStyle(1.5, 0xe6c9c3, 0.35).strokeCircle(c.x, c.y, 10);
+          txt.setText(`last seen T${c.turn}`).setPosition(c.x, c.y + 13).setColor('#b59a94').setVisible(true);
+        }
+      }
+
+      // visibility label
+      const v = R.VISIBILITY[st.visibility];
+      this.visBtn.t.setText(`${st.visibility}/10 · ${v.name}${st.turn === 1 ? '  ▸' : ''}`);
+
       // selection ring
       this.selGfx.clear();
       if (ship && !st.over) this.selGfx.lineStyle(2, COLORS.select, 1).strokeCircle(ship.x, ship.y, 32);
@@ -248,6 +311,7 @@
       // wakes
       this.wakeGfx.clear();
       for (const s of st.ships) {
+        if (s.side !== PLAYER && !(st.contacts[PLAYER][s.id] && st.contacts[PLAYER][s.id].status === 'visual')) continue;
         const pts = this.wakes[s.id];
         for (let i = 1; i < pts.length; i++) {
           this.wakeGfx.lineStyle(2, COLORS.wake, 0.08 + 0.3 * (i / pts.length));
@@ -268,7 +332,7 @@
         const cls = R.SHIP_CLASSES[ship.cls];
         this.info.setText(`Turn ${st.turn}/${st.turnLimit}   ${ship.name} (${cls.name})`);
         this.sub.setText(ship.aground ? 'Aground — cannot move.'
-          : last || `Tap sea to steer (max ${cls.maxTurn}°/turn). Drag to pan, pinch to zoom.`);
+          : last || `Tap sea to steer (max ${cls.maxTurn}°/turn). Drag pans, pinch zooms.${st.turn === 1 ? ' Tap top-left to change visibility.' : ''}`);
       }
     }
 
@@ -279,7 +343,13 @@
       const logBefore = this.state.log.length;
       const { paths } = R.resolveTurn(this.state);
       this.animating = true;
-      this.planGfx.clear(); this.selGfx.clear();
+      this.planGfx.clear(); this.selGfx.clear(); this.rangeGfx.clear(); this.contactGfx.clear();
+      for (const id in this.contactText) this.contactText[id].setVisible(false);
+      for (const s of this.state.ships) {
+        if (s.side === PLAYER) continue;
+        const c = this.state.contacts[PLAYER][s.id], seen = !!c && c.status === 'visual';
+        this.shipSprites[s.id].setVisible(seen); this.labels[s.id].setVisible(seen);
+      }
 
       const DURATION = 1400;
       const counter = { t: 0 };
@@ -301,6 +371,9 @@
           for (const s of this.state.ships) {
             this.shipSprites[s.id].setPosition(s.x, s.y).setAngle(s.heading);
             this.labels[s.id].setPosition(s.x, s.y + 22);
+            if (s.aground) this.shipSprites[s.id].setTint(0xb07050);
+            const c = this.state.contacts[PLAYER][s.id];
+            if (s.side !== PLAYER && !(c && c.status === 'visual')) { this.wakes[s.id] = [{ x: s.x, y: s.y }]; continue; }
             for (const p of paths[s.id].points.slice(1)) this.wakes[s.id].push({ x: p.x, y: p.y });
             this.wakes[s.id] = this.wakes[s.id].slice(-40);
             if (s.aground) this.shipSprites[s.id].setTint(0xb07050);
