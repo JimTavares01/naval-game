@@ -7,3 +7,5 @@ Destroyer/cruiser surface battle, Americans vs Japanese.
 - `index.html` — opens in any browser; no server needed (plain scripts).
 
 How to play: tap a US ship, tap the sea to set its heading, pick a speed, press End Turn. All ships move at once. 20-turn clock.
+
+Design: see [DESIGN.md](DESIGN.md). AI assistants: see [AGENTS.md](AGENTS.md).
