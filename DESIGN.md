@@ -31,7 +31,7 @@ A web-based, turn-based WWII naval surface battle game — **destroyers and crui
 | Aircraft | Limited to **seaplanes** for spotting and flares |
 | View | Full view of the whole field, with zoom in on specific situations |
 | AI opponent | Driven by API calls to Claude or Grok. Jim designs the AI behaviour. |
-| Tech | Phaser 3 for visuals + our own rules module. (boardgame.io considered and dropped — no longer maintained.) |
+| Tech | Phaser 3 (v3.90.0, bundled as `phaser.min.js`) for visuals + our own rules module. (boardgame.io considered and dropped — no longer maintained.) |
 
 ## 3. Nationality edges
 
