@@ -1,7 +1,7 @@
 # Naval Game — Design Document
 
 **Owner:** Jim Tavares · **Contributors:** Claude, Grok
-**Status:** Prototype playable: map, movement, zoom, visibility, radar and gunfire. Last updated 2026-11-30.
+**Status:** Prototype playable: map, movement, zoom, visibility, radar, gunfire, and the dashboard UI. Last updated 2026-11-30.
 
 > This file is the single source of truth for the game's design. Code follows this document, not the other way round. When a decision changes, update this file in the same commit as the code.
 
@@ -42,7 +42,7 @@ Each side keeps its historical edge, **dulled for balance** — the edge should 
 | Japanese | Better torpedoes; better gunnery (+10% hit chance, see §7) |
 | Americans | Better radar (360-unit radar, radar fire; see §6–7) |
 
-**Balancing the torpedo edge:** mid-map islands players can hide behind. Torpedo superiority is a known balance risk; islands are the primary counter. Exact numbers are tuned in playtesting (see §11).
+**Balancing the torpedo edge:** mid-map islands players can hide behind. Torpedo superiority is a known balance risk; islands are the primary counter. Exact numbers are tuned in playtesting (see §12).
 
 ## 4. Map
 
@@ -110,14 +110,34 @@ Settled 2026-11-30.
 
 Dice are seeded and stored in the game state, so a battle can be replayed exactly.
 
-## 8. Turn sequence
+## 8. Screen layout and dashboard
+
+Settled 2026-11-30. Goal: keep the map uncluttered. **Nothing is drawn on the map unless the player switches it on.**
+
+- **Layout:** battle map on the left, **dashboard on the right** (HTML panel). The dashboard can be hidden (☰ Dashboard button or **D**) to give the map the full screen. On narrow screens (phones) the dashboard sits under the map.
+- **Resolution:** the map renders at the screen's full pixel density (sharp on high-resolution and Retina displays). Ship art is drawn 8× oversize so it stays sharp when zoomed in. Lines and labels keep a constant on-screen size at any zoom.
+- **Dashboard sections:**
+  - *Battle:* turn counter, visibility (set before turn 1 ends), End Turn.
+  - *Selected ship:* hit-point bar, speed buttons (Full greyed out when damaged), **🎯 Target guns** button, Cease fire, current target and hit chance.
+  - *Last turn:* the combat report for the turn just played.
+  - *My fleet:* every American ship with hit points; click to select.
+  - *Enemy sightings:* every known enemy, tagged in sight / radar / last seen.
+  - *Display:* on/off switches for every overlay (below), "All off", "Defaults", and whether rings and lines show for the selected ship only or all my ships.
+  - *View:* zoom in, zoom out, fit map.
+  - *Combat log:* every turn's report (collapsible). *Controls:* help.
+- **Overlay switches (default):** Planned course (on), Target lines (off), Eyesight range (off), Radar range (off), Gun range (off), Radar contacts (on), Last known positions (on), Wakes (off), Ship names (on), Hit points (on), Map grid (off), Night darkness (on), Shell animation (on). Choices are remembered in the browser.
+- **Targeting is its own mode.** Clicking the map normally steers. Press **🎯 Target guns** (or **T**): a banner appears, every enemy shows the selected ship's hit chance (or "no shot"), and the next click on an enemy or radar contact sets the target. **Esc** cancels.
+- **Map clicks:** click one of my ships to select it; click open sea to steer the selected ship.
+- **Keyboard:** Enter = end turn · T = target · Esc = cancel · 1–4 = speed · Tab = next ship · F = fit map · D = dashboard · +/− = zoom.
+
+## 9. Turn sequence
 
 1. Both sides give orders (heading, speed; later: fire, torpedoes, smoke).
 2. **End Turn** — all ships move simultaneously.
 3. Spotting check (both sides) → gunfire (simultaneous) → damage → spotting again (gun flashes). *(Planned)* Torpedo movement and hits.
 4. Turn counter advances. Game ends at the turn limit (currently 20).
 
-## 9. Planned systems (in build order)
+## 10. Planned systems (in build order)
 
 1. ✅ **Map and movement** — done.
 2. ✅ **Zoom and pan** — done (pinch / wheel / buttons, drag to pan, fit-to-view).
@@ -129,16 +149,18 @@ Dice are seeded and stored in the game state, so a battle can be replayed exactl
 8. **AI opponent** via Claude/Grok API (needs a small backend to hold the API key).
 9. Later: human vs human online.
 
-## 10. Code architecture
+## 11. Code architecture
 
 - `rules.js` — **all game rules**, as plain data and pure functions. No drawing code. The game state is plain JSON so it can be saved, replayed, or sent to an AI opponent.
-- `main.js` — Phaser drawing and input only. Reads state from `rules.js`; never contains game rules.
-- `index.html` — loads Phaser, then the two files above. Runs by double-clicking; no server needed.
+- `main.js` — the battle map: Phaser drawing, animation and map input. Never contains game rules.
+- `ui.js` — the HTML dashboard: controls, display switches, fleet and sighting lists, combat log. Never contains game rules.
+- `style.css` — layout and dashboard styling.
+- `index.html` — page layout; loads Phaser, then `rules.js`, `ui.js`, `main.js`. Runs by double-clicking; no server needed.
 - **Rule:** tunable numbers (speeds, turn rates, ranges, nationality edges) live in one place in `rules.js` so they can be changed between playtests.
 - `window.game` exposes the running Phaser game for debugging and automated tests.
 - The Japanese side is currently a **placeholder script** (steers at the nearest US ship) for testing only.
 
-## 11. Open questions
+## 12. Open questions
 
 - Exact size of each nationality edge (e.g. Japanese torpedoes run ~20% farther rather than double?).
 - Scoring: ships sunk, ships surviving, objectives held, or a mix?
@@ -149,7 +171,7 @@ Dice are seeded and stored in the game state, so a battle can be replayed exactl
 - Number of ships per side in a standard scenario.
 - **Starting lineup balance:** the test scenario is US light cruiser + destroyer vs Japanese heavy cruiser + destroyer. With gunfire in, the heavy cruiser's range and hit points make the Japanese side much stronger. In computer-vs-computer test runs the Japanese won almost every decided battle. Needs an even lineup or a US advantage elsewhere.
 
-## 12. Decision log
+## 13. Decision log
 
 | Date | Decision |
 |---|---|
@@ -162,8 +184,9 @@ Dice are seeded and stored in the game state, so a battle can be replayed exactl
 | 2026-11-30 | Repo on GitHub (public) so Grok can review; this document created |
 | 2026-11-30 | Visibility rules settled and built (§6); two mid-map islands added to the default scenario; US radar 360 units |
 | 2026-11-30 | Gunfire rules settled and built (§7) |
+| 2026-11-30 | UI overhaul: right-hand dashboard, every overlay switchable (default off for rings and lines), targeting mode, full-resolution rendering (§8) |
 
-## 13. How we work (Jim, Claude, Grok)
+## 14. How we work (Jim, Claude, Grok)
 
 - Jim owns all design decisions.
 - Claude and Grok both read this file before suggesting or changing anything.

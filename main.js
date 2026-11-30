@@ -1,447 +1,430 @@
-// main.js — drawing and input only. All game logic is in rules.js.
+// main.js — the battle map: drawing, animation and map input (Phaser).
+// Game rules live in rules.js; the dashboard lives in ui.js.
 (function () {
   'use strict';
   const R = window.Rules;
-  const W = R.MAP.width, SEA_H = R.MAP.height, BAR_H = 90, H = SEA_H + BAR_H;
-  const PLAYER = 'US';
+  const App = window.App;
+  const PLAYER = App.PLAYER;
+  const MAP_W = R.MAP.width, MAP_H = R.MAP.height;
+  const TEX = 8; // ship art is drawn 8x larger than shown, so it stays sharp when zoomed in
 
   const COLORS = {
-    sea: 0x1d3b53, seaLine: 0x24476a, land: 0x5b6b3a, landEdge: 0xc8b77a,
+    sea: 0x1d3b53, grid: 0x2b5175, land: 0x5b6b3a, landEdge: 0xc8b77a,
     US: 0xa9c4dd, IJN: 0x9a9a9a, ijnMark: 0xc23b22, select: 0xffd54a,
-    plan: 0xffffff, wake: 0xd8e8f5, bar: 0x10202e, btn: 0x2c4a63, btnOn: 0xd99a2b,
+    plan: 0xffffff, wake: 0xd8e8f5, eye: 0xf1e6c8, radar: 0x6fe0a8, guns: 0xff7a5c, target: 0xff5a4a,
   };
+  const FONT = 'Georgia, "Times New Roman", serif';
 
   class Battle extends Phaser.Scene {
     constructor() { super('battle'); }
 
     create() {
-      this.state = R.createGame(6);
-      this.selectedId = 'us1';
-      this.animating = false;
-      this.wakes = {}; // ship id -> array of past points
+      App.scene = this;
+      this.dpr = App.dpr;
+      this.userZoom = 1;
+      this.wakes = {};
 
       this.makeShipTextures();
-      this.drawSea();
-      this.drawIslands();
-      // night/haze overlay over sea and land, under the ships
-      this.dark = this.add.rectangle(W / 2, SEA_H / 2, W, SEA_H, 0x02060c, 0);
-      this.rangeGfx = this.add.graphics();
 
+      this.seaGfx = this.add.graphics();
+      this.gridGfx = this.add.graphics();
+      this.landGfx = this.add.graphics();
+      this.dark = this.add.rectangle(MAP_W / 2, MAP_H / 2, MAP_W, MAP_H, 0x02060c, 0);
+      this.rangeGfx = this.add.graphics();
       this.wakeGfx = this.add.graphics();
       this.planGfx = this.add.graphics();
+      this.targetGfx = this.add.graphics();
       this.selGfx = this.add.graphics();
 
       this.shipSprites = {};
       this.labels = {};
-      for (const s of this.state.ships) {
-        const spr = this.add.image(s.x, s.y, `${s.side}-${s.cls}`).setAngle(s.heading);
-        if (s.side === PLAYER) {
-          spr.setInteractive({ useHandCursor: true, pixelPerfect: false });
-          spr.input.hitArea.setSize(spr.width + 30, spr.height + 30);
-          spr.input.hitArea.setPosition(-15, -15);
-          spr.on('pointerdown', (p, lx, ly, ev) => { ev.stopPropagation(); this.select(s.id); });
-        }
-        this.shipSprites[s.id] = spr;
-        this.labels[s.id] = this.add.text(s.x, s.y + 22, s.name, {
-          fontFamily: 'Georgia, serif', fontSize: '13px', color: s.side === 'US' ? '#d7e6f3' : '#e6c9c3',
-        }).setOrigin(0.5, 0);
+      for (const s of App.state.ships) {
+        this.shipSprites[s.id] = this.add.image(s.x, s.y, `${s.side}-${s.cls}`).setAngle(s.heading).setScale(1 / TEX);
+        this.labels[s.id] = this.makeText(s.side === PLAYER ? '#d7e6f3' : '#f0c9c0');
         this.wakes[s.id] = [{ x: s.x, y: s.y }];
       }
-
-      // markers for enemy radar contacts ("?") and lost contacts (last known position)
       this.contactGfx = this.add.graphics();
       this.contactText = {};
-      for (const s of this.state.ships) {
+      this.aimText = {};
+      for (const s of App.state.ships) {
         if (s.side === PLAYER) continue;
-        this.contactText[s.id] = this.add.text(0, 0, '', {
-          fontFamily: 'Georgia, serif', fontSize: '13px', color: '#e6c9c3',
-        }).setOrigin(0.5, 0).setVisible(false);
+        this.contactText[s.id] = this.makeText('#e6c9c3');
+        this.aimText[s.id] = this.makeText('#ffd0c4', 13, true);
       }
-
-      this.targetGfx = this.add.graphics();
       this.shotGfx = this.add.graphics();
 
-      this.uiObjs = [];
-      // combat report panel (top left, under the visibility button)
-      this.report = this.add.text(16, 58, '', {
-        fontFamily: 'Georgia, serif', fontSize: '14px', color: '#f1e6c8',
-        backgroundColor: 'rgba(10,22,32,0.82)', padding: { x: 10, y: 6 }, wordWrap: { width: 420 },
-      }).setVisible(false);
-      this.uiObjs.push(this.report);
-      this.buildBar();
-      this.buildZoomControls();
-      this.buildVisibilityControl();
-      this.setupCameras();
+      this.drawStatic();
       this.setupInput();
+      this.scale.on('resize', () => this.fit());
+      this.fit();
+      App.render();
       this.refresh();
     }
 
-    // ---------- cameras: main = zoomable sea, ui = fixed overlay + bar ----------
-    setupCameras() {
-      const main = this.cameras.main;
-      main.setViewport(0, 0, W, SEA_H).setBounds(0, 0, W, SEA_H).setZoom(1);
-      this.uiCam = this.cameras.add(0, 0, W, H);
-      const ui = new Set(this.uiObjs);
-      for (const obj of this.children.list) {
-        if (ui.has(obj)) main.ignore(obj); else this.uiCam.ignore(obj);
-      }
-      this.MIN_ZOOM = 1; this.MAX_ZOOM = 4;
+    // Text that stays the same size on screen at any zoom, rendered at full device resolution.
+    makeText(color, size = 12, bold = false) {
+      return this.add.text(0, 0, '', {
+        fontFamily: FONT, fontSize: `${size}px`, color, fontStyle: bold ? 'bold' : 'normal',
+        stroke: '#0b1620', strokeThickness: 3,
+      }).setOrigin(0.5, 0).setResolution(this.dpr).setVisible(false);
     }
 
-    zoomAt(newZoom, sx, sy) {
-      const cam = this.cameras.main;
-      newZoom = Phaser.Math.Clamp(newZoom, this.MIN_ZOOM, this.MAX_ZOOM);
-      const before = cam.getWorldPoint(sx, sy);
-      cam.setZoom(newZoom);
-      cam.preRender(); // refresh matrix so the next lookup is accurate
-      const after = cam.getWorldPoint(sx, sy);
-      cam.scrollX += before.x - after.x;
-      cam.scrollY += before.y - after.y;
-      this.updateZoomLabel();
-    }
-    fitView() { const c = this.cameras.main; c.setZoom(1); c.centerOn(W / 2, SEA_H / 2); this.updateZoomLabel(); }
-    updateZoomLabel() { if (this.zoomLabel) this.zoomLabel.setText(`${this.cameras.main.zoom.toFixed(1)}×`); }
+    // n screen (CSS) pixels expressed in map units at the current zoom
+    px(n) { return (n * this.dpr) / this.cameras.main.zoom; }
 
-    // Visibility picker (top-left). Fixed per battle: can only change before turn 1 ends.
-    buildVisibilityControl() {
-      const b = this.makeButton(150, 30, 270, 40, '', () => {
-        if (this.state.turn !== 1 || this.animating) return;
-        R.setVisibility(this.state, (this.state.visibility % 10) + 1);
-        this.refresh();
-      }, 0x10202e);
-      b.r.setAlpha(0.85);
-      b.t.setFontSize(16);
-      this.visBtn = b;
-    }
-
-    buildZoomControls() {
-      const x = W - 40;
-      const mk = (y, label, fn) => {
-        const b = this.makeButton(x, y, 56, 48, label, fn, 0x10202e);
-        b.r.setAlpha(0.85);
-        return b;
-      };
-      mk(130, '+', () => this.zoomAt(this.cameras.main.zoom * 1.5, W / 2, SEA_H / 2));
-      mk(184, '−', () => this.zoomAt(this.cameras.main.zoom / 1.5, W / 2, SEA_H / 2));
-      mk(238, '⤢', () => this.fitView());
-      this.zoomLabel = this.add.text(x, 282, '1.0×', { fontFamily: 'Georgia, serif', fontSize: '15px', color: '#f1e6c8' }).setOrigin(0.5);
-      this.uiObjs.push(this.zoomLabel);
-    }
-
-    // ---------- input: tap = steer, drag = pan, pinch / wheel = zoom ----------
-    setupInput() {
-      this.input.addPointer(1); // allow two-finger pinch
-      this.gesture = null;
-
-      this.input.on('wheel', (p, over, dx, dy) => {
-        if (p.y > SEA_H) return;
-        this.zoomAt(this.cameras.main.zoom * (dy > 0 ? 0.88 : 1.14), p.x, p.y);
-      });
-
-      this.input.on('pointerdown', (p, over) => {
-        const p1 = this.input.pointer1, p2 = this.input.pointer2;
-        if (p1.isDown && p2.isDown) {
-          this.gesture = { type: 'pinch', dist: Phaser.Math.Distance.Between(p1.x, p1.y, p2.x, p2.y) };
-          return;
-        }
-        if (over.length > 0 || p.y > SEA_H) { this.gesture = null; return; }
-        this.gesture = { type: 'maybeTap', x: p.x, y: p.y };
-      });
-
-      this.input.on('pointermove', (p) => {
-        const g = this.gesture; if (!g) return;
-        const cam = this.cameras.main;
-        if (g.type === 'pinch') {
-          const p1 = this.input.pointer1, p2 = this.input.pointer2;
-          if (!(p1.isDown && p2.isDown)) return;
-          const d = Phaser.Math.Distance.Between(p1.x, p1.y, p2.x, p2.y);
-          if (g.dist > 0) this.zoomAt(cam.zoom * (d / g.dist), (p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
-          g.dist = d;
-          return;
-        }
-        if (!p.isDown) return;
-        if (g.type === 'maybeTap' && Phaser.Math.Distance.Between(p.x, p.y, g.x, g.y) > 10) g.type = 'pan';
-        if (g.type === 'pan') {
-          cam.scrollX -= (p.x - p.prevPosition.x) / cam.zoom;
-          cam.scrollY -= (p.y - p.prevPosition.y) / cam.zoom;
-        }
-      });
-
-      this.input.on('pointerup', (p) => {
-        const g = this.gesture;
-        if (g && g.type === 'pinch') { if (!this.input.pointer1.isDown && !this.input.pointer2.isDown) this.gesture = null; return; }
-        this.gesture = null;
-        if (!g || g.type !== 'maybeTap') return;
-        if (this.animating || this.state.over) return;
-        const ship = this.selected();
-        if (!ship || ship.sunk) return;
-        const wp = this.cameras.main.getWorldPoint(p.x, p.y);
-        // Tapped on (or near) a known enemy? Then it's a target order, not a steer.
-        const grab = 26 / this.cameras.main.zoom;
-        let hit = null, hitD = grab;
-        for (const [id, c] of Object.entries(this.state.contacts[PLAYER])) {
-          if (c.status === 'lost') continue;
-          const d = Math.hypot(c.x - wp.x, c.y - wp.y);
-          if (d < hitD) { hitD = d; hit = id; }
-        }
-        if (hit) {
-          R.setOrders(this.state, ship.id, { target: ship.orders.target === hit ? null : hit });
-          this.refresh();
-          return;
-        }
-        if (ship.aground) return;
-        R.setOrders(this.state, ship.id, { heading: R.headingTo(ship.x, ship.y, wp.x, wp.y) });
-        if (ship.orders.speed === 'stop') R.setOrders(this.state, ship.id, { speed: 'slow' });
-        this.refresh();
-      });
-    }
-
-
-    // ---------- textures ----------
+    // ---------- ship art ----------
     makeShipTextures() {
       for (const side of ['US', 'IJN']) {
         for (const cls of Object.keys(R.SHIP_CLASSES)) {
+          const k = TEX;
           const L = R.SHIP_CLASSES[cls].length, B = cls === 'DD' ? 9 : 12;
           const g = this.make.graphics({ x: 0, y: 0, add: false });
-          g.fillStyle(COLORS[side], 1);
-          g.lineStyle(1.5, 0x0b1620, 1);
-          // hull pointing right (heading 0 = east)
-          const pts = [
-            new Phaser.Geom.Point(2, B / 2 - B * 0.35), new Phaser.Geom.Point(L * 0.7, 1),
-            new Phaser.Geom.Point(L - 1, B / 2), new Phaser.Geom.Point(L * 0.7, B - 1),
-            new Phaser.Geom.Point(2, B / 2 + B * 0.35),
-          ];
-          g.fillPoints(pts, true); g.strokePoints(pts, true);
-          // superstructure / turrets
-          g.fillStyle(0x2a3a48, 1);
-          g.fillRect(L * 0.38, B / 2 - 2.5, L * 0.18, 5);
-          g.fillCircle(L * 0.72, B / 2, 2.2); g.fillCircle(L * 0.2, B / 2, 2.2);
-          if (side === 'IJN') { g.fillStyle(COLORS.ijnMark, 1); g.fillCircle(L * 0.47, B / 2, 1.8); }
-          g.generateTexture(`${side}-${cls}`, L + 1, B + 1);
+          const P = (x, y) => new Phaser.Geom.Point(x * k, y * k);
+          const hull = [P(2, B / 2 - B * 0.35), P(L * 0.62, 1), P(L * 0.86, 2.2), P(L - 1, B / 2), P(L * 0.86, B - 2.2), P(L * 0.62, B - 1), P(2, B / 2 + B * 0.35)];
+          g.fillStyle(COLORS[side], 1).fillPoints(hull, true);
+          g.lineStyle(1.3 * k, 0x0b1620, 1).strokePoints(hull, true);
+          // deck line, superstructure, funnels and turrets
+          g.lineStyle(0.6 * k, 0x6c8297, 0.8).lineBetween(4 * k, (B / 2) * k, L * 0.9 * k, (B / 2) * k);
+          g.fillStyle(0x2a3a48, 1).fillRect(L * 0.38 * k, (B / 2 - 2.6) * k, L * 0.2 * k, 5.2 * k);
+          g.fillStyle(0x3a4a58, 1).fillCircle(L * 0.33 * k, (B / 2) * k, 1.5 * k).fillCircle(L * 0.6 * k, (B / 2) * k, 1.5 * k);
+          const turrets = cls === 'DD' ? [0.75, 0.2] : cls === 'CL' ? [0.8, 0.7, 0.22, 0.12] : [0.82, 0.71, 0.18];
+          g.fillStyle(0x24323f, 1);
+          for (const t of turrets) g.fillCircle(L * t * k, (B / 2) * k, 2.1 * k);
+          if (side === 'IJN') g.fillStyle(COLORS.ijnMark, 1).fillCircle(L * 0.48 * k, (B / 2) * k, 1.6 * k);
+          g.generateTexture(`${side}-${cls}`, (L + 1) * k, (B + 1) * k);
           g.destroy();
         }
       }
     }
 
-    drawSea() {
-      const g = this.add.graphics();
-      g.fillStyle(COLORS.sea, 1).fillRect(0, 0, W, SEA_H);
-      g.lineStyle(1, COLORS.seaLine, 0.6);
-      for (let x = 100; x < W; x += 100) g.lineBetween(x, 0, x, SEA_H);
-      for (let y = 100; y < SEA_H; y += 100) g.lineBetween(0, y, W, y);
-    }
-
-    drawIslands() {
-      const g = this.add.graphics();
-      for (const isl of this.state.islands) {
+    drawStatic() {
+      this.seaGfx.fillStyle(COLORS.sea, 1).fillRect(0, 0, MAP_W, MAP_H);
+      this.landGfx.clear();
+      for (const isl of App.state.islands) {
         const pts = isl.points.map(([x, y]) => new Phaser.Geom.Point(x, y));
-        g.fillStyle(COLORS.land, 1).fillPoints(pts, true);
-        g.lineStyle(3, COLORS.landEdge, 1).strokePoints(pts, true);
+        this.landGfx.fillStyle(COLORS.land, 1).fillPoints(pts, true);
       }
     }
 
-    // ---------- bottom control bar ----------
-    buildBar() {
-      this.uiObjs.push(this.add.rectangle(W / 2, SEA_H + BAR_H / 2, W, BAR_H, COLORS.bar));
-      this.info = this.add.text(20, SEA_H + 14, '', { fontFamily: 'Georgia, serif', fontSize: '20px', color: '#f1e6c8' });
-      this.sub = this.add.text(20, SEA_H + 44, '', { fontFamily: 'Georgia, serif', fontSize: '15px', color: '#9fb6c8', wordWrap: { width: 470 } });
+    // ---------- camera: fit the map, then user zoom on top ----------
+    fit() {
+      const cam = this.cameras.main, w = this.scale.width, h = this.scale.height;
+      cam.setViewport(0, 0, w, h);
+      this.fitZoom = Math.min(w / MAP_W, h / MAP_H);
+      this.applyZoom(this.userZoom);
+    }
+    applyZoom(z, sx, sy) {
+      const cam = this.cameras.main;
+      z = Phaser.Math.Clamp(z, 1, 6);
+      const before = sx !== undefined ? cam.getWorldPoint(sx, sy) : null;
+      this.userZoom = z;
+      cam.setZoom(this.fitZoom * z);
+      if (before) {
+        cam.preRender();
+        const after = cam.getWorldPoint(sx, sy);
+        cam.scrollX += before.x - after.x; cam.scrollY += before.y - after.y;
+      }
+      this.clampCamera();
+      this.onZoomChanged();
+    }
+    // Keep the map in view: centred when it is smaller than the screen, edge-clamped when larger.
+    clampCamera() {
+      const cam = this.cameras.main;
+      const vw = cam.width / cam.zoom, vh = cam.height / cam.zoom;
+      // scrollX/Y are offset so that the view centre is at scroll + size/2 (Phaser zooms about the centre)
+      const cx = cam.scrollX + cam.width / 2, cy = cam.scrollY + cam.height / 2;
+      const clampC = (c, v, M) => (v >= M ? M / 2 : Phaser.Math.Clamp(c, v / 2, M - v / 2));
+      const ncx = clampC(cx, vw, MAP_W), ncy = clampC(cy, vh, MAP_H);
+      cam.scrollX = ncx - cam.width / 2; cam.scrollY = ncy - cam.height / 2;
+    }
+    zoomBy(f) { this.applyZoom(this.userZoom * f, this.scale.width / 2, this.scale.height / 2); }
+    fitView() { this.applyZoom(1); this.cameras.main.centerOn(MAP_W / 2, MAP_H / 2); this.clampCamera(); }
+    onZoomChanged() {
+      const sc = this.dpr / this.cameras.main.zoom;
+      for (const t of [...Object.values(this.labels), ...Object.values(this.contactText), ...Object.values(this.aimText)]) t.setScale(sc);
+      this.refresh();
+      if (App.render && !this._renderQueued) {
+        this._renderQueued = true;
+        requestAnimationFrame(() => { this._renderQueued = false; App.render(); });
+      }
+    }
 
-      this.speedBtns = {};
-      const labels = { stop: 'Stop', slow: 'Slow', half: 'Half', full: 'Full' };
-      R.SPEED_ORDER.forEach((sp, i) => {
-        const b = this.makeButton(560 + i * 100, SEA_H + BAR_H / 2, 88, 50, labels[sp], () => {
-          const ship = this.selected();
-          if (!ship || this.animating) return;
-          R.setOrders(this.state, ship.id, { speed: sp });
-          this.refresh();
-        });
-        this.speedBtns[sp] = b;
+    // ---------- input: click = steer / target / select, drag = pan, pinch / wheel = zoom ----------
+    setupInput() {
+      this.input.addPointer(1);
+      this.gesture = null;
+      this.input.on('wheel', (p, over, dx, dy) => this.applyZoom(this.userZoom * (dy > 0 ? 0.88 : 1.14), p.x, p.y));
+      this.input.on('pointerdown', (p) => {
+        const p1 = this.input.pointer1, p2 = this.input.pointer2;
+        if (p1.isDown && p2.isDown) { this.gesture = { type: 'pinch', dist: Phaser.Math.Distance.Between(p1.x, p1.y, p2.x, p2.y) }; return; }
+        this.gesture = { type: 'maybeTap', x: p.x, y: p.y };
       });
-      this.endBtn = this.makeButton(1085, SEA_H + BAR_H / 2, 190, 56, 'End Turn ▶', () => this.endTurn(), 0x8a3b23);
-      this.uiObjs.push(this.info, this.sub);
+      this.input.on('pointermove', (p) => {
+        const g = this.gesture, cam = this.cameras.main;
+        if (!g) return;
+        if (g.type === 'pinch') {
+          const p1 = this.input.pointer1, p2 = this.input.pointer2;
+          if (!(p1.isDown && p2.isDown)) return;
+          const d = Phaser.Math.Distance.Between(p1.x, p1.y, p2.x, p2.y);
+          if (g.dist > 0) this.applyZoom(this.userZoom * (d / g.dist), (p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+          g.dist = d; return;
+        }
+        if (!p.isDown) return;
+        if (g.type === 'maybeTap' && Phaser.Math.Distance.Between(p.x, p.y, g.x, g.y) > 8 * this.dpr) g.type = 'pan';
+        if (g.type === 'pan') {
+          cam.scrollX -= (p.x - p.prevPosition.x) / cam.zoom;
+          cam.scrollY -= (p.y - p.prevPosition.y) / cam.zoom;
+          this.clampCamera();
+        }
+      });
+      this.input.on('pointerup', (p) => {
+        const g = this.gesture;
+        if (g && g.type === 'pinch') { if (!this.input.pointer1.isDown && !this.input.pointer2.isDown) this.gesture = null; return; }
+        this.gesture = null;
+        if (g && g.type === 'maybeTap') this.onTap(this.cameras.main.getWorldPoint(p.x, p.y));
+      });
     }
 
-    makeButton(x, y, w, h, text, onClick, color = COLORS.btn) {
-      const r = this.add.rectangle(x, y, w, h, color).setStrokeStyle(2, 0x0b1620).setInteractive({ useHandCursor: true });
-      const t = this.add.text(x, y, text, { fontFamily: 'Georgia, serif', fontSize: '20px', color: '#ffffff' }).setOrigin(0.5);
-      r.on('pointerdown', (p, lx, ly, ev) => { ev.stopPropagation(); onClick(); });
-      this.uiObjs.push(r, t);
-      return { r, t, base: color };
-    }
+    onTap(wp) {
+      const st = App.state;
+      if (App.busy || st.over) return;
+      const ship = App.selected();
 
-    // ---------- state helpers ----------
-    selected() { return this.state.ships.find((s) => s.id === this.selectedId); }
-    select(id) {
-      const s = this.state.ships.find((x) => x.id === id);
-      if (!this.animating && s && !s.sunk) { this.selectedId = id; this.refresh(); }
-    }
-
-    refresh() {
-      const st = this.state;
-      if (this.selected() && this.selected().sunk) {
-        const next = st.ships.find((x) => x.side === PLAYER && !x.sunk);
-        this.selectedId = next ? next.id : null;
+      // 1. Targeting mode: click an enemy (visual or radar contact)
+      if (App.mode === 'target') {
+        let hit = null, best = this.px(30);
+        for (const [id, c] of Object.entries(st.contacts[PLAYER])) {
+          if (c.status === 'lost') continue;
+          const d = Math.hypot(c.x - wp.x, c.y - wp.y);
+          if (d < best) { best = d; hit = id; }
+        }
+        if (hit && ship) R.setOrders(st, ship.id, { target: hit });
+        App.mode = 'steer';
+        App.changed();
+        return;
       }
-      const ship = this.selected();
-
-      // planned paths for player ships
-      this.planGfx.clear();
+      // 2. Click on one of my ships selects it
       for (const s of st.ships) {
-        if (s.side !== PLAYER || st.over || s.sunk) continue;
-        const plan = R.planPath(st, s);
-        const sel = s.id === this.selectedId;
-        this.planGfx.lineStyle(sel ? 3 : 2, plan.grounded ? 0xff5a4a : COLORS.plan, sel ? 0.9 : 0.4);
-        this.planGfx.beginPath();
+        if (s.side !== PLAYER || s.sunk) continue;
+        if (Math.hypot(s.x - wp.x, s.y - wp.y) < Math.max(this.px(22), R.SHIP_CLASSES[s.cls].length / 2 + 4)) {
+          App.selectedId = s.id; App.changed(); return;
+        }
+      }
+      // 3. Otherwise steer the selected ship toward the click
+      if (!ship || ship.sunk || ship.aground) return;
+      R.setOrders(st, ship.id, { heading: R.headingTo(ship.x, ship.y, wp.x, wp.y) });
+      if (ship.orders.speed === 'stop') R.setOrders(st, ship.id, { speed: 'slow' });
+      App.changed();
+    }
+
+    // ---------- draw everything that depends on state and display settings ----------
+    refresh() {
+      if (!this.planGfx) return;
+      const st = App.state, S = App.settings, px = (n) => this.px(n);
+      if (App.selected() && App.selected().sunk) {
+        const next = st.ships.find((x) => x.side === PLAYER && !x.sunk);
+        App.selectedId = next ? next.id : null;
+      }
+      const ship = App.selected();
+      const mine = st.ships.filter((s) => s.side === PLAYER && !s.sunk);
+      const scoped = S.scopeAll ? mine : mine.filter((s) => ship && s.id === ship.id);
+      const contacts = st.contacts[PLAYER];
+      const active = !App.busy && !st.over;
+
+      // map grid and coastlines (line widths stay constant on screen)
+      this.gridGfx.clear();
+      if (S.grid) {
+        this.gridGfx.lineStyle(px(1), COLORS.grid, 0.55);
+        for (let x = 100; x < MAP_W; x += 100) this.gridGfx.lineBetween(x, 0, x, MAP_H);
+        for (let y = 100; y < MAP_H; y += 100) this.gridGfx.lineBetween(0, y, MAP_W, y);
+      }
+      this.drawCoast();
+      this.dark.setFillStyle(0x02060c, S.tint ? ((st.visibility - 1) / 9) * 0.6 : 0);
+
+      // range rings
+      this.rangeGfx.clear();
+      if (active) for (const s of scoped) {
+        const eye = R.sightRange(st.visibility);
+        if (S.eye) this.dashedCircle(this.rangeGfx, s.x, s.y, eye, COLORS.eye, 0.5);
+        if (S.radar && R.RADAR[s.side]) this.rangeGfx.lineStyle(px(1.5), COLORS.radar, 0.55).strokeCircle(s.x, s.y, R.RADAR[s.side]);
+        if (S.guns) this.rangeGfx.lineStyle(px(1.5), COLORS.guns, 0.6).strokeCircle(s.x, s.y, R.GUNS[s.cls].range);
+      }
+
+      // planned course
+      this.planGfx.clear();
+      if (active && S.course) for (const s of scoped) {
+        if (s.aground) continue;
+        const plan = R.planPath(st, s), sel = ship && s.id === ship.id;
+        const col = plan.grounded ? 0xff5a4a : COLORS.plan;
+        this.planGfx.lineStyle(px(sel ? 2.5 : 1.5), col, sel ? 0.9 : 0.5).beginPath();
         plan.points.forEach((p, i) => (i ? this.planGfx.lineTo(p.x, p.y) : this.planGfx.moveTo(p.x, p.y)));
         this.planGfx.strokePath();
         const end = plan.points[plan.points.length - 1];
-        this.planGfx.fillStyle(plan.grounded ? 0xff5a4a : COLORS.plan, sel ? 0.9 : 0.4).fillCircle(end.x, end.y, 4);
+        this.planGfx.fillStyle(col, sel ? 0.95 : 0.5).fillCircle(end.x, end.y, px(4));
       }
 
-      // darkness overlay
-      this.dark.setFillStyle(0x02060c, ((st.visibility - 1) / 9) * 0.6);
-
-      // selected ship's eyesight and radar range
-      this.rangeGfx.clear();
-      if (ship && !st.over) {
-        const eye = R.sightRange(st.visibility);
-        this.rangeGfx.lineStyle(1.5, 0xf1e6c8, 0.35).strokeCircle(ship.x, ship.y, eye);
-        const radar = R.RADAR[ship.side];
-        if (radar > eye) this.rangeGfx.lineStyle(1.5, 0x6fe0a8, 0.4).strokeCircle(ship.x, ship.y, radar);
-        this.rangeGfx.lineStyle(1.5, 0xff7a5c, 0.45).strokeCircle(ship.x, ship.y, R.GUNS[ship.cls].range);
-      }
-
-      // target lines (dashed red): solid-ish if the shot is possible, faint if not
+      // target lines
       this.targetGfx.clear();
-      if (!st.over) for (const s of st.ships) {
-        if (s.side !== PLAYER || s.sunk || !s.orders.target) continue;
-        const c = st.contacts[PLAYER][s.orders.target];
+      if (active && S.targets) for (const s of scoped) {
+        if (!s.orders.target) continue;
+        const c = contacts[s.orders.target];
         if (!c) continue;
         const ok = !!R.fireSolution(st, s, s.orders.target);
-        const sel = s.id === this.selectedId;
-        this.targetGfx.lineStyle(sel ? 2.5 : 1.5, 0xff5a4a, ok ? (sel ? 0.95 : 0.6) : 0.25);
-        const dx = c.x - s.x, dy = c.y - s.y, L = Math.hypot(dx, dy), n = Math.floor(L / 12);
-        for (let i = 0; i < n; i += 2) {
-          this.targetGfx.lineBetween(s.x + (dx * i) / n, s.y + (dy * i) / n, s.x + (dx * (i + 1)) / n, s.y + (dy * (i + 1)) / n);
-        }
-        this.targetGfx.strokeCircle(c.x, c.y, 16);
+        this.dashedLine(this.targetGfx, s.x, s.y, c.x, c.y, COLORS.target, ok ? 0.9 : 0.3);
+        this.targetGfx.lineStyle(px(2), COLORS.target, ok ? 0.9 : 0.3).strokeCircle(c.x, c.y, px(14));
       }
-
-      // own ships and hit points; sunk ships disappear
-      for (const s of st.ships) {
-        const hpTxt = s.hp < s.maxHp ? `  ${s.hp}/${s.maxHp}` : '';
-        this.labels[s.id].setText(s.name + hpTxt);
-        if (s.sunk) { this.shipSprites[s.id].setVisible(false); this.labels[s.id].setVisible(false); }
-        else if (s.hp <= s.maxHp / 2) this.shipSprites[s.id].setTint(s.aground ? 0xb07050 : 0xe0a080);
-      }
-
-      // enemy ships: visible only when spotted
-      this.contactGfx.clear();
-      const contacts = st.contacts[PLAYER];
-      for (const s of st.ships) {
-        if (s.side === PLAYER) continue;
-        const c = contacts[s.id], txt = this.contactText[s.id];
-        const seen = c && c.status === 'visual' && !s.sunk;
-        this.shipSprites[s.id].setVisible(seen);
-        this.labels[s.id].setVisible(seen);
-        txt.setVisible(false);
-        if (!c || seen) continue;
-        if (c.status === 'radar') {
-          this.contactGfx.lineStyle(2, 0x6fe0a8, 0.9).strokeCircle(c.x, c.y, 11);
-          this.contactGfx.fillStyle(0x6fe0a8, 0.9).fillCircle(c.x, c.y, 3);
-          txt.setText('radar contact').setPosition(c.x, c.y + 14).setColor('#9ff0c6').setVisible(true);
-        } else { // lost
-          this.contactGfx.lineStyle(1.5, 0xe6c9c3, 0.35).strokeCircle(c.x, c.y, 10);
-          txt.setText(`last seen T${c.turn}`).setPosition(c.x, c.y + 13).setColor('#b59a94').setVisible(true);
-        }
-      }
-
-      // visibility label
-      const v = R.VISIBILITY[st.visibility];
-      this.visBtn.t.setText(`${st.visibility}/10 · ${v.name}${st.turn === 1 ? '  ▸' : ''}`);
 
       // selection ring
       this.selGfx.clear();
-      if (ship && !st.over) this.selGfx.lineStyle(2, COLORS.select, 1).strokeCircle(ship.x, ship.y, 32);
+      if (ship && active) this.selGfx.lineStyle(px(2), COLORS.select, 1).strokeCircle(ship.x, ship.y, Math.max(px(18), 30));
+
+      // ships, names, hit points
+      for (const s of st.ships) {
+        const spr = this.shipSprites[s.id], lab = this.labels[s.id];
+        const c = contacts[s.id];
+        const seen = !s.sunk && (s.side === PLAYER || (c && c.status === 'visual'));
+        spr.setVisible(seen);
+        if (s.hp <= s.maxHp / 2 && !s.sunk) spr.setTint(s.aground ? 0xb07050 : 0xe0a080);
+        const parts = [];
+        if (S.names) parts.push(s.name);
+        if (S.hp && s.hp < s.maxHp) parts.push(`${s.hp}/${s.maxHp}`);
+        lab.setText(parts.join('  ')).setVisible(seen && parts.length > 0);
+        if (!this.animating) { spr.setPosition(s.x, s.y).setAngle(s.heading); lab.setPosition(s.x, s.y + px(14)); }
+      }
 
       // wakes
       this.wakeGfx.clear();
-      for (const s of st.ships) {
-        if (s.side !== PLAYER && !(st.contacts[PLAYER][s.id] && st.contacts[PLAYER][s.id].status === 'visual')) continue;
+      if (S.wakes) for (const s of st.ships) {
+        if (s.sunk) continue;
+        if (s.side !== PLAYER && !(contacts[s.id] && contacts[s.id].status === 'visual')) continue;
         const pts = this.wakes[s.id];
         for (let i = 1; i < pts.length; i++) {
-          this.wakeGfx.lineStyle(2, COLORS.wake, 0.08 + 0.3 * (i / pts.length));
+          this.wakeGfx.lineStyle(px(2), COLORS.wake, 0.08 + 0.35 * (i / pts.length));
           this.wakeGfx.lineBetween(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y);
         }
       }
 
-      // bar
-      for (const sp of R.SPEED_ORDER) {
-        const b = this.speedBtns[sp], on = ship && ship.orders.speed === sp;
-        const allowed = !ship || R.SPEEDS[sp] <= R.SPEEDS[R.maxSpeed(ship)];
-        b.r.setFillStyle(on ? COLORS.btnOn : b.base).setAlpha(allowed ? 1 : 0.35);
-        b.t.setAlpha(allowed ? 1 : 0.4);
-      }
-      const last = st.log[st.log.length - 1];
-      if (st.over) {
-        const who = st.winner === 'US' ? 'American victory' : st.winner === 'IJN' ? 'Japanese victory' : 'Battle over';
-        this.info.setText(`${who} — after ${st.turn - 1} turns`);
-        this.sub.setText((last || '') + ' Reload the page to play again.');
-      } else if (ship) {
-        const cls = R.SHIP_CLASSES[ship.cls];
-        const tgt = ship.orders.target && st.ships.find((x) => x.id === ship.orders.target);
-        const c = tgt && st.contacts[PLAYER][tgt.id];
-        const tname = !tgt ? 'none' : c && c.status === 'radar' ? 'radar contact' : tgt.name;
-        const sol = tgt && R.fireSolution(st, ship, tgt.id);
-        const odds = sol ? ` ${Math.round(R.hitChance(st, ship, sol) * 100)}%` : tgt ? ' (no shot)' : '';
-        this.info.setText(`T${st.turn}/${st.turnLimit}  ${ship.name}  ${ship.hp}/${ship.maxHp} HP  ·  Target: ${tname}${odds}`);
-        this.info.setFontSize(17);
-        this.sub.setText(ship.aground ? 'Aground — cannot move.'
-          : `Tap enemy to target (again to cease fire). Tap sea to steer (max ${cls.maxTurn}°/turn). Drag pans, pinch zooms.`);
-      }
-      // report panel
-      if (st.lastReport && st.lastReport.length && !this.animating) {
-        this.report.setText(st.lastReport.join('\n')).setVisible(true);
-      } else if (!st.lastReport || !st.lastReport.length) {
-        this.report.setVisible(false);
+      // radar contacts, last-known markers, and hit chances while targeting
+      this.contactGfx.clear();
+      for (const s of st.ships) {
+        if (s.side === PLAYER) continue;
+        const c = contacts[s.id], txt = this.contactText[s.id], aim = this.aimText[s.id];
+        txt.setVisible(false); aim.setVisible(false);
+        if (!c || this.animating) continue;
+        if (c.status === 'radar' && S.contacts) {
+          this.contactGfx.lineStyle(px(2), COLORS.radar, 0.95).strokeCircle(c.x, c.y, px(10));
+          this.contactGfx.fillStyle(COLORS.radar, 0.95).fillCircle(c.x, c.y, px(3));
+          txt.setText('radar contact').setColor('#9ff0c6').setPosition(c.x, c.y + px(13)).setVisible(true);
+        } else if (c.status === 'lost' && S.lastKnown) {
+          this.contactGfx.lineStyle(px(1.5), 0xe6c9c3, 0.4).strokeCircle(c.x, c.y, px(9));
+          txt.setText(`last seen T${c.turn}`).setColor('#b59a94').setPosition(c.x, c.y + px(12)).setVisible(true);
+        }
+        // targeting mode: show what the selected ship's guns can do against each contact
+        if (App.mode === 'target' && ship && c.status !== 'lost') {
+          const sol = R.fireSolution(st, ship, s.id);
+          this.contactGfx.lineStyle(px(2), COLORS.target, sol ? 0.95 : 0.35).strokeCircle(c.x, c.y, px(18));
+          aim.setText(sol ? `${Math.round(R.hitChance(st, ship, sol) * 100)}%` : 'no shot')
+            .setPosition(c.x, c.y - px(36)).setVisible(true);
+        }
       }
     }
 
-    // ---------- gunfire animation: tracers, splashes, hit bursts ----------
-    playShots(shots, done) {
-      if (!shots.length) { done(); return; }
-      // ships sunk this turn stay visible until their shells land
-      const seenShooter = (id) => {
-        const s = this.state.ships.find((x) => x.id === id);
-        if (s.side === PLAYER) return true;
-        const c = this.state.contacts[PLAYER][id];
-        return !!c && c.status === 'visual';
-      };
-      const jitter = shots.map((sh, i) => ({
-        dx: ((i * 37) % 23) - 11, dy: ((i * 53) % 19) - 9, delay: (i % 6) * 0.08,
-      }));
+    drawCoast() {
+      // coastline redrawn so its width stays constant on screen
+      if (!this.coastGfx) this.coastGfx = this.add.graphics().setDepth(this.landGfx.depth);
+      this.coastGfx.clear().lineStyle(this.px(2), COLORS.landEdge, 1);
+      for (const isl of App.state.islands) {
+        const pts = isl.points.map(([x, y]) => new Phaser.Geom.Point(x, y));
+        this.coastGfx.strokePoints(pts, true);
+      }
+      // keep coastline just above land in draw order
+      this.children.moveAbove(this.coastGfx, this.landGfx);
+    }
+
+    dashedLine(g, x1, y1, x2, y2, color, alpha) {
+      const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy), seg = this.px(8);
+      const n = Math.max(2, Math.floor(L / seg));
+      g.lineStyle(this.px(2), color, alpha);
+      for (let i = 0; i < n; i += 2) g.lineBetween(x1 + (dx * i) / n, y1 + (dy * i) / n, x1 + (dx * (i + 1)) / n, y1 + (dy * (i + 1)) / n);
+    }
+    dashedCircle(g, x, y, r, color, alpha) {
+      const n = Math.max(24, Math.floor((2 * Math.PI * r) / this.px(10)));
+      g.lineStyle(this.px(1.5), color, alpha);
+      for (let i = 0; i < n; i += 2) {
+        const a1 = (i / n) * Math.PI * 2, a2 = ((i + 1) / n) * Math.PI * 2;
+        g.lineBetween(x + Math.cos(a1) * r, y + Math.sin(a1) * r, x + Math.cos(a2) * r, y + Math.sin(a2) * r);
+      }
+    }
+
+    // ---------- turn resolution with animation ----------
+    endTurn() {
+      const st = App.state;
+      if (App.busy || st.over) return;
+      R.scriptedOrders(st, 'IJN'); // placeholder opponent
+      const { paths, shots } = R.resolveTurn(st);
+      App.history.push({ turn: st.turn - 1, lines: st.lastReport.slice() });
+      App.busy = true; App.mode = 'steer';
+      this.animating = true;
+      App.render();
+      this.refresh();
+
       const counter = { t: 0 };
       this.tweens.add({
         targets: counter, t: 1, duration: 1300, ease: 'Linear',
         onUpdate: () => {
-          const g = this.shotGfx; g.clear();
+          for (const s of st.ships) {
+            const pts = paths[s.id].points;
+            const f = counter.t * (pts.length - 1);
+            const i = Math.min(Math.floor(f), pts.length - 2);
+            const a = pts[Math.max(i, 0)], b = pts[Math.min(i + 1, pts.length - 1)], k = f - Math.max(i, 0);
+            const x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k;
+            this.shipSprites[s.id].setPosition(x, y).setAngle(a.h + R.angleDiff(a.h, b.h) * k);
+            this.labels[s.id].setPosition(x, y + this.px(14));
+          }
+        },
+        onComplete: () => {
+          for (const s of st.ships) {
+            const c = st.contacts[PLAYER][s.id];
+            if (s.side !== PLAYER && !(c && c.status === 'visual')) { this.wakes[s.id] = [{ x: s.x, y: s.y }]; continue; }
+            for (const p of paths[s.id].points.slice(1)) this.wakes[s.id].push({ x: p.x, y: p.y });
+            this.wakes[s.id] = this.wakes[s.id].slice(-40);
+          }
+          const finish = () => { this.animating = false; App.busy = false; this.refresh(); App.render(); };
+          if (App.settings.shells) this.playShots(shots, finish); else finish();
+        },
+      });
+    }
+
+    playShots(shots, done) {
+      if (!shots.length) { done(); return; }
+      const st = App.state;
+      const seenShooter = (id) => {
+        const s = st.ships.find((x) => x.id === id);
+        if (s.side === PLAYER) return true;
+        const c = st.contacts[PLAYER][id];
+        return !!c && c.status === 'visual';
+      };
+      const jitter = shots.map((sh, i) => ({ dx: ((i * 37) % 23) - 11, dy: ((i * 53) % 19) - 9, delay: (i % 6) * 0.08 }));
+      const counter = { t: 0 };
+      this.tweens.add({
+        targets: counter, t: 1, duration: 1300, ease: 'Linear',
+        onUpdate: () => {
+          const g = this.shotGfx, px = (n) => this.px(n);
+          g.clear();
           shots.forEach((sh, i) => {
             const j = jitter[i], t = (counter.t - j.delay) / 0.6;
             if (t < 0) return;
             const tx = sh.x2 + (sh.hit ? j.dx * 0.2 : j.dx), ty = sh.y2 + (sh.hit ? j.dy * 0.2 : j.dy);
-            if (t < 1) { // shell in flight
-              if (seenShooter(sh.from)) {
-                g.fillStyle(0xffe08a, 1).fillCircle(sh.x1, sh.y1, 6 * (1 - t)); // muzzle flash
-              }
-              const x = sh.x1 + (tx - sh.x1) * t, y = sh.y1 + (ty - sh.y1) * t;
-              g.fillStyle(0xfff3c4, 0.95).fillCircle(x, y, 2.2);
-            } else { // impact
+            if (t < 1) {
+              if (seenShooter(sh.from)) g.fillStyle(0xffe08a, 1).fillCircle(sh.x1, sh.y1, px(6) * (1 - t));
+              g.fillStyle(0xfff3c4, 0.95).fillCircle(sh.x1 + (tx - sh.x1) * t, sh.y1 + (ty - sh.y1) * t, px(2.2));
+            } else {
               const k = Math.min(1, (t - 1) / 0.6);
               if (sh.hit) {
-                g.fillStyle(0xff7a2a, 1 - k).fillCircle(tx, ty, 6 + 10 * k);
-                g.fillStyle(0xffe08a, 1 - k).fillCircle(tx, ty, 3 + 4 * k);
+                g.fillStyle(0xff7a2a, 1 - k).fillCircle(tx, ty, px(6 + 10 * k));
+                g.fillStyle(0xffe08a, 1 - k).fillCircle(tx, ty, px(3 + 4 * k));
               } else {
-                g.lineStyle(2, 0xffffff, 0.8 * (1 - k)).strokeCircle(tx, ty, 3 + 9 * k);
+                g.lineStyle(px(2), 0xffffff, 0.8 * (1 - k)).strokeCircle(tx, ty, px(3 + 9 * k));
               }
             }
           });
@@ -449,63 +432,28 @@
         onComplete: () => { this.shotGfx.clear(); done(); },
       });
     }
-
-    // ---------- turn resolution with animation ----------
-    endTurn() {
-      if (this.animating || this.state.over) return;
-      R.scriptedOrders(this.state, 'IJN'); // placeholder opponent
-      const logBefore = this.state.log.length;
-      const { paths, shots } = R.resolveTurn(this.state);
-      this.animating = true;
-      this.report.setVisible(false);
-      this.planGfx.clear(); this.selGfx.clear(); this.rangeGfx.clear(); this.contactGfx.clear(); this.targetGfx.clear();
-      for (const id in this.contactText) this.contactText[id].setVisible(false);
-      for (const s of this.state.ships) {
-        if (s.side === PLAYER) continue;
-        const c = this.state.contacts[PLAYER][s.id], seen = !!c && c.status === 'visual';
-        this.shipSprites[s.id].setVisible(seen); this.labels[s.id].setVisible(seen);
-      }
-
-      const DURATION = 1400;
-      const counter = { t: 0 };
-      this.tweens.add({
-        targets: counter, t: 1, duration: DURATION, ease: 'Linear',
-        onUpdate: () => {
-          for (const s of this.state.ships) {
-            const pts = paths[s.id].points;
-            const f = counter.t * (pts.length - 1);
-            const i = Math.min(Math.floor(f), pts.length - 2);
-            const a = pts[Math.max(i, 0)], b = pts[Math.min(i + 1, pts.length - 1)], k = f - i;
-            const x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k;
-            const dh = R.angleDiff(a.h, b.h);
-            this.shipSprites[s.id].setPosition(x, y).setAngle(a.h + dh * k);
-            this.labels[s.id].setPosition(x, y + 22);
-          }
-        },
-        onComplete: () => {
-          for (const s of this.state.ships) {
-            this.shipSprites[s.id].setPosition(s.x, s.y).setAngle(s.heading);
-            this.labels[s.id].setPosition(s.x, s.y + 22);
-            if (s.aground) this.shipSprites[s.id].setTint(0xb07050);
-            const c = this.state.contacts[PLAYER][s.id];
-            if (s.side !== PLAYER && !(c && c.status === 'visual')) { this.wakes[s.id] = [{ x: s.x, y: s.y }]; continue; }
-            for (const p of paths[s.id].points.slice(1)) this.wakes[s.id].push({ x: p.x, y: p.y });
-            this.wakes[s.id] = this.wakes[s.id].slice(-40);
-            if (s.aground) this.shipSprites[s.id].setTint(0xb07050);
-          }
-          if (this.state.log.length === logBefore) this.state.log.push(null);
-          this.playShots(shots, () => { this.animating = false; this.refresh(); });
-        },
-      });
-    }
   }
 
+  // ---------- start: render at the screen's full pixel density ----------
+  const host = document.getElementById('map');
+  const dpr = (App.dpr = Math.min(window.devicePixelRatio || 1, 3));
+  const size = () => ({ w: Math.max(200, host.clientWidth), h: Math.max(150, host.clientHeight) });
+  const s0 = size();
   window.game = new Phaser.Game({ // exposed for debugging and automated tests
     type: Phaser.AUTO,
-    parent: 'game',
+    parent: 'map',
     backgroundColor: '#0b1620',
-    width: W, height: H,
-    scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+    width: Math.round(s0.w * dpr),
+    height: Math.round(s0.h * dpr),
+    antialias: true,
+    scale: { mode: Phaser.Scale.NONE, zoom: 1 / dpr },
     scene: [Battle],
   });
+  new ResizeObserver(() => {
+    if (!window.game.isBooted || !window.game.canvas) return;
+    const { w, h } = size();
+    if (Math.round(w * dpr) !== window.game.scale.width || Math.round(h * dpr) !== window.game.scale.height) {
+      window.game.scale.resize(Math.round(w * dpr), Math.round(h * dpr));
+    }
+  }).observe(host);
 })();
