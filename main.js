@@ -58,7 +58,16 @@
         }).setOrigin(0.5, 0).setVisible(false);
       }
 
+      this.targetGfx = this.add.graphics();
+      this.shotGfx = this.add.graphics();
+
       this.uiObjs = [];
+      // combat report panel (top left, under the visibility button)
+      this.report = this.add.text(16, 58, '', {
+        fontFamily: 'Georgia, serif', fontSize: '14px', color: '#f1e6c8',
+        backgroundColor: 'rgba(10,22,32,0.82)', padding: { x: 10, y: 6 }, wordWrap: { width: 420 },
+      }).setVisible(false);
+      this.uiObjs.push(this.report);
       this.buildBar();
       this.buildZoomControls();
       this.buildVisibilityControl();
@@ -165,8 +174,22 @@
         if (!g || g.type !== 'maybeTap') return;
         if (this.animating || this.state.over) return;
         const ship = this.selected();
-        if (!ship || ship.aground) return;
+        if (!ship || ship.sunk) return;
         const wp = this.cameras.main.getWorldPoint(p.x, p.y);
+        // Tapped on (or near) a known enemy? Then it's a target order, not a steer.
+        const grab = 26 / this.cameras.main.zoom;
+        let hit = null, hitD = grab;
+        for (const [id, c] of Object.entries(this.state.contacts[PLAYER])) {
+          if (c.status === 'lost') continue;
+          const d = Math.hypot(c.x - wp.x, c.y - wp.y);
+          if (d < hitD) { hitD = d; hit = id; }
+        }
+        if (hit) {
+          R.setOrders(this.state, ship.id, { target: ship.orders.target === hit ? null : hit });
+          this.refresh();
+          return;
+        }
+        if (ship.aground) return;
         R.setOrders(this.state, ship.id, { heading: R.headingTo(ship.x, ship.y, wp.x, wp.y) });
         if (ship.orders.speed === 'stop') R.setOrders(this.state, ship.id, { speed: 'slow' });
         this.refresh();
@@ -248,15 +271,23 @@
 
     // ---------- state helpers ----------
     selected() { return this.state.ships.find((s) => s.id === this.selectedId); }
-    select(id) { if (!this.animating) { this.selectedId = id; this.refresh(); } }
+    select(id) {
+      const s = this.state.ships.find((x) => x.id === id);
+      if (!this.animating && s && !s.sunk) { this.selectedId = id; this.refresh(); }
+    }
 
     refresh() {
-      const st = this.state, ship = this.selected();
+      const st = this.state;
+      if (this.selected() && this.selected().sunk) {
+        const next = st.ships.find((x) => x.side === PLAYER && !x.sunk);
+        this.selectedId = next ? next.id : null;
+      }
+      const ship = this.selected();
 
       // planned paths for player ships
       this.planGfx.clear();
       for (const s of st.ships) {
-        if (s.side !== PLAYER || st.over) continue;
+        if (s.side !== PLAYER || st.over || s.sunk) continue;
         const plan = R.planPath(st, s);
         const sel = s.id === this.selectedId;
         this.planGfx.lineStyle(sel ? 3 : 2, plan.grounded ? 0xff5a4a : COLORS.plan, sel ? 0.9 : 0.4);
@@ -277,6 +308,31 @@
         this.rangeGfx.lineStyle(1.5, 0xf1e6c8, 0.35).strokeCircle(ship.x, ship.y, eye);
         const radar = R.RADAR[ship.side];
         if (radar > eye) this.rangeGfx.lineStyle(1.5, 0x6fe0a8, 0.4).strokeCircle(ship.x, ship.y, radar);
+        this.rangeGfx.lineStyle(1.5, 0xff7a5c, 0.45).strokeCircle(ship.x, ship.y, R.GUNS[ship.cls].range);
+      }
+
+      // target lines (dashed red): solid-ish if the shot is possible, faint if not
+      this.targetGfx.clear();
+      if (!st.over) for (const s of st.ships) {
+        if (s.side !== PLAYER || s.sunk || !s.orders.target) continue;
+        const c = st.contacts[PLAYER][s.orders.target];
+        if (!c) continue;
+        const ok = !!R.fireSolution(st, s, s.orders.target);
+        const sel = s.id === this.selectedId;
+        this.targetGfx.lineStyle(sel ? 2.5 : 1.5, 0xff5a4a, ok ? (sel ? 0.95 : 0.6) : 0.25);
+        const dx = c.x - s.x, dy = c.y - s.y, L = Math.hypot(dx, dy), n = Math.floor(L / 12);
+        for (let i = 0; i < n; i += 2) {
+          this.targetGfx.lineBetween(s.x + (dx * i) / n, s.y + (dy * i) / n, s.x + (dx * (i + 1)) / n, s.y + (dy * (i + 1)) / n);
+        }
+        this.targetGfx.strokeCircle(c.x, c.y, 16);
+      }
+
+      // own ships and hit points; sunk ships disappear
+      for (const s of st.ships) {
+        const hpTxt = s.hp < s.maxHp ? `  ${s.hp}/${s.maxHp}` : '';
+        this.labels[s.id].setText(s.name + hpTxt);
+        if (s.sunk) { this.shipSprites[s.id].setVisible(false); this.labels[s.id].setVisible(false); }
+        else if (s.hp <= s.maxHp / 2) this.shipSprites[s.id].setTint(s.aground ? 0xb07050 : 0xe0a080);
       }
 
       // enemy ships: visible only when spotted
@@ -285,7 +341,7 @@
       for (const s of st.ships) {
         if (s.side === PLAYER) continue;
         const c = contacts[s.id], txt = this.contactText[s.id];
-        const seen = c && c.status === 'visual';
+        const seen = c && c.status === 'visual' && !s.sunk;
         this.shipSprites[s.id].setVisible(seen);
         this.labels[s.id].setVisible(seen);
         txt.setVisible(false);
@@ -322,18 +378,76 @@
       // bar
       for (const sp of R.SPEED_ORDER) {
         const b = this.speedBtns[sp], on = ship && ship.orders.speed === sp;
-        b.r.setFillStyle(on ? COLORS.btnOn : b.base);
+        const allowed = !ship || R.SPEEDS[sp] <= R.SPEEDS[R.maxSpeed(ship)];
+        b.r.setFillStyle(on ? COLORS.btnOn : b.base).setAlpha(allowed ? 1 : 0.35);
+        b.t.setAlpha(allowed ? 1 : 0.4);
       }
       const last = st.log[st.log.length - 1];
       if (st.over) {
-        this.info.setText(`Battle over — ${st.turnLimit} turns played`);
-        this.sub.setText('Reload the page to play again.');
+        const who = st.winner === 'US' ? 'American victory' : st.winner === 'IJN' ? 'Japanese victory' : 'Battle over';
+        this.info.setText(`${who} — after ${st.turn - 1} turns`);
+        this.sub.setText((last || '') + ' Reload the page to play again.');
       } else if (ship) {
         const cls = R.SHIP_CLASSES[ship.cls];
-        this.info.setText(`Turn ${st.turn}/${st.turnLimit}   ${ship.name} (${cls.name})`);
+        const tgt = ship.orders.target && st.ships.find((x) => x.id === ship.orders.target);
+        const c = tgt && st.contacts[PLAYER][tgt.id];
+        const tname = !tgt ? 'none' : c && c.status === 'radar' ? 'radar contact' : tgt.name;
+        const sol = tgt && R.fireSolution(st, ship, tgt.id);
+        const odds = sol ? ` ${Math.round(R.hitChance(st, ship, sol) * 100)}%` : tgt ? ' (no shot)' : '';
+        this.info.setText(`T${st.turn}/${st.turnLimit}  ${ship.name}  ${ship.hp}/${ship.maxHp} HP  ·  Target: ${tname}${odds}`);
+        this.info.setFontSize(17);
         this.sub.setText(ship.aground ? 'Aground — cannot move.'
-          : last || `Tap sea to steer (max ${cls.maxTurn}°/turn). Drag pans, pinch zooms.${st.turn === 1 ? ' Tap top-left to change visibility.' : ''}`);
+          : `Tap enemy to target (again to cease fire). Tap sea to steer (max ${cls.maxTurn}°/turn). Drag pans, pinch zooms.`);
       }
+      // report panel
+      if (st.lastReport && st.lastReport.length && !this.animating) {
+        this.report.setText(st.lastReport.join('\n')).setVisible(true);
+      } else if (!st.lastReport || !st.lastReport.length) {
+        this.report.setVisible(false);
+      }
+    }
+
+    // ---------- gunfire animation: tracers, splashes, hit bursts ----------
+    playShots(shots, done) {
+      if (!shots.length) { done(); return; }
+      // ships sunk this turn stay visible until their shells land
+      const seenShooter = (id) => {
+        const s = this.state.ships.find((x) => x.id === id);
+        if (s.side === PLAYER) return true;
+        const c = this.state.contacts[PLAYER][id];
+        return !!c && c.status === 'visual';
+      };
+      const jitter = shots.map((sh, i) => ({
+        dx: ((i * 37) % 23) - 11, dy: ((i * 53) % 19) - 9, delay: (i % 6) * 0.08,
+      }));
+      const counter = { t: 0 };
+      this.tweens.add({
+        targets: counter, t: 1, duration: 1300, ease: 'Linear',
+        onUpdate: () => {
+          const g = this.shotGfx; g.clear();
+          shots.forEach((sh, i) => {
+            const j = jitter[i], t = (counter.t - j.delay) / 0.6;
+            if (t < 0) return;
+            const tx = sh.x2 + (sh.hit ? j.dx * 0.2 : j.dx), ty = sh.y2 + (sh.hit ? j.dy * 0.2 : j.dy);
+            if (t < 1) { // shell in flight
+              if (seenShooter(sh.from)) {
+                g.fillStyle(0xffe08a, 1).fillCircle(sh.x1, sh.y1, 6 * (1 - t)); // muzzle flash
+              }
+              const x = sh.x1 + (tx - sh.x1) * t, y = sh.y1 + (ty - sh.y1) * t;
+              g.fillStyle(0xfff3c4, 0.95).fillCircle(x, y, 2.2);
+            } else { // impact
+              const k = Math.min(1, (t - 1) / 0.6);
+              if (sh.hit) {
+                g.fillStyle(0xff7a2a, 1 - k).fillCircle(tx, ty, 6 + 10 * k);
+                g.fillStyle(0xffe08a, 1 - k).fillCircle(tx, ty, 3 + 4 * k);
+              } else {
+                g.lineStyle(2, 0xffffff, 0.8 * (1 - k)).strokeCircle(tx, ty, 3 + 9 * k);
+              }
+            }
+          });
+        },
+        onComplete: () => { this.shotGfx.clear(); done(); },
+      });
     }
 
     // ---------- turn resolution with animation ----------
@@ -341,9 +455,10 @@
       if (this.animating || this.state.over) return;
       R.scriptedOrders(this.state, 'IJN'); // placeholder opponent
       const logBefore = this.state.log.length;
-      const { paths } = R.resolveTurn(this.state);
+      const { paths, shots } = R.resolveTurn(this.state);
       this.animating = true;
-      this.planGfx.clear(); this.selGfx.clear(); this.rangeGfx.clear(); this.contactGfx.clear();
+      this.report.setVisible(false);
+      this.planGfx.clear(); this.selGfx.clear(); this.rangeGfx.clear(); this.contactGfx.clear(); this.targetGfx.clear();
       for (const id in this.contactText) this.contactText[id].setVisible(false);
       for (const s of this.state.ships) {
         if (s.side === PLAYER) continue;
@@ -379,14 +494,13 @@
             if (s.aground) this.shipSprites[s.id].setTint(0xb07050);
           }
           if (this.state.log.length === logBefore) this.state.log.push(null);
-          this.animating = false;
-          this.refresh();
+          this.playShots(shots, () => { this.animating = false; this.refresh(); });
         },
       });
     }
   }
 
-  new Phaser.Game({
+  window.game = new Phaser.Game({ // exposed for debugging and automated tests
     type: Phaser.AUTO,
     parent: 'game',
     backgroundColor: '#0b1620',

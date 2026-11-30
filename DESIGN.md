@@ -1,7 +1,7 @@
 # Naval Game — Design Document
 
 **Owner:** Jim Tavares · **Contributors:** Claude, Grok
-**Status:** Prototype playable: map, movement, zoom, visibility and radar. Last updated 2026-11-30.
+**Status:** Prototype playable: map, movement, zoom, visibility, radar and gunfire. Last updated 2026-11-30.
 
 > This file is the single source of truth for the game's design. Code follows this document, not the other way round. When a decision changes, update this file in the same commit as the code.
 
@@ -39,10 +39,10 @@ Each side keeps its historical edge, **dulled for balance** — the edge should 
 
 | Side | Edge |
 |---|---|
-| Japanese | Better torpedoes; probably better gunnery |
-| Americans | Better radar |
+| Japanese | Better torpedoes; better gunnery (+10% hit chance, see §7) |
+| Americans | Better radar (360-unit radar, radar fire; see §6–7) |
 
-**Balancing the torpedo edge:** mid-map islands players can hide behind. Torpedo superiority is a known balance risk; islands are the primary counter. Exact numbers are tuned in playtesting (see §10).
+**Balancing the torpedo edge:** mid-map islands players can hide behind. Torpedo superiority is a known balance risk; islands are the primary counter. Exact numbers are tuned in playtesting (see §11).
 
 ## 4. Map
 
@@ -84,41 +84,61 @@ Settled 2026-11-30.
 | American radar | Detects ships out to **360 units**, day or night, but only as an **unknown "radar contact"**. Eyes are needed to identify. Radar outranges eyes from Dusk (level 5) onward. Japanese have no radar. |
 | Islands | Block eyes and radar completely (line of sight). |
 | Lost contacts | When an enemy drops out of sight, a faded marker stays at its **last known position** ("last seen T*n*"). |
-| Gun flashes | At night, a ship that fires is revealed for that turn. (Wired in; takes effect when gunfire is added.) |
+| Gun flashes | At night, a ship that fires is revealed to the enemy for that turn. |
 | Conditions | Visibility is **fixed per battle**. Set before the first turn ends. Changing conditions (dawn, squalls) come later. |
 
 Display: the selected ship shows its eyesight ring (pale) and radar ring (green). The sea darkens with the visibility level. Enemy ships, names and wakes are shown only when seen by eye.
 
 The placeholder Japanese AI plays by the same rules: it only knows what its own ships can see.
 
-## 7. Turn sequence
+## 7. Gunfire
+
+Settled 2026-11-30.
+
+| Rule | Detail |
+|---|---|
+| Targeting | Select one of your ships, tap an enemy to make it the target. Tap the same enemy again to cease fire. The target stays set until changed or sunk. No target = hold fire (stay hidden at night). |
+| What can be shot | Japanese: only ships they can **see**. Americans: ships they can see, **or radar contacts** at a penalty (radar fire). Needs line of sight (islands block shots). |
+| Gun range | Destroyer **250**, light cruiser **300**, heavy cruiser **400**. |
+| Salvo | Each ship fires once per turn: destroyer 1 shot, light cruiser 2, heavy cruiser 3. Each hit does 1 damage. |
+| Hit chance per shot | 75% at point-blank, falling in a straight line to 25% at max range; then × (1 − 4% per visibility level above 1); × 0.8 if the target is at Full speed; × 0.85 if the firing ship is at Full speed; × 0.6 for radar fire; Japanese × 1.1 (gunnery edge, dulled). Limited to 2–95%. |
+| Hit points | Destroyer **3**, light cruiser **5**, heavy cruiser **7**. |
+| Damage effects | At half hit points or less, a ship can't make Full speed. At 0 it sinks. |
+| Timing | Ships move → spotting → **everyone fires at once** → damage lands. A ship sunk this turn still fires. |
+| On screen | Shells, white splashes for misses, orange bursts for hits, a combat report (top left) with each salvo's hits and odds. The selected ship shows its gun-range ring (red) and a dashed line to its target with the hit chance in the bottom bar. |
+| End of battle | If one side loses every ship, the battle ends at once with a victory. Otherwise it ends at the turn limit. |
+
+Dice are seeded and stored in the game state, so a battle can be replayed exactly.
+
+## 8. Turn sequence
 
 1. Both sides give orders (heading, speed; later: fire, torpedoes, smoke).
 2. **End Turn** — all ships move simultaneously.
-3. Spotting check (both sides). *(Planned)* Gunfire → torpedo movement and hits → damage.
+3. Spotting check (both sides) → gunfire (simultaneous) → damage → spotting again (gun flashes). *(Planned)* Torpedo movement and hits.
 4. Turn counter advances. Game ends at the turn limit (currently 20).
 
-## 8. Planned systems (in build order)
+## 9. Planned systems (in build order)
 
 1. ✅ **Map and movement** — done.
 2. ✅ **Zoom and pan** — done (pinch / wheel / buttons, drag to pan, fit-to-view).
 3. ✅ **Visibility** — done (see §6).
-4. **Gunfire** — hit chance based on range and visibility; damage and sinking.
+4. ✅ **Gunfire** — done (see §7).
 5. **Torpedoes** — slow objects that travel across the map over several turns; Japanese range/speed edge.
 6. **Smoke, weather, seaplanes, flares.**
 7. **Scoring and win condition** at the turn limit.
 8. **AI opponent** via Claude/Grok API (needs a small backend to hold the API key).
 9. Later: human vs human online.
 
-## 9. Code architecture
+## 10. Code architecture
 
 - `rules.js` — **all game rules**, as plain data and pure functions. No drawing code. The game state is plain JSON so it can be saved, replayed, or sent to an AI opponent.
 - `main.js` — Phaser drawing and input only. Reads state from `rules.js`; never contains game rules.
 - `index.html` — loads Phaser, then the two files above. Runs by double-clicking; no server needed.
 - **Rule:** tunable numbers (speeds, turn rates, ranges, nationality edges) live in one place in `rules.js` so they can be changed between playtests.
+- `window.game` exposes the running Phaser game for debugging and automated tests.
 - The Japanese side is currently a **placeholder script** (steers at the nearest US ship) for testing only.
 
-## 10. Open questions
+## 11. Open questions
 
 - Exact size of each nationality edge (e.g. Japanese torpedoes run ~20% farther rather than double?).
 - Scoring: ships sunk, ships surviving, objectives held, or a mix?
@@ -127,8 +147,9 @@ The placeholder Japanese AI plays by the same rules: it only knows what its own 
 - PT boats and submarines — in or out?
 - Leaving the map: disengage, or not allowed?
 - Number of ships per side in a standard scenario.
+- **Starting lineup balance:** the test scenario is US light cruiser + destroyer vs Japanese heavy cruiser + destroyer. With gunfire in, the heavy cruiser's range and hit points make the Japanese side much stronger. In computer-vs-computer test runs the Japanese won almost every decided battle. Needs an even lineup or a US advantage elsewhere.
 
-## 11. Decision log
+## 12. Decision log
 
 | Date | Decision |
 |---|---|
@@ -140,8 +161,9 @@ The placeholder Japanese AI plays by the same rules: it only knows what its own 
 | 2026-11-29 | Zoom and pan added |
 | 2026-11-30 | Repo on GitHub (public) so Grok can review; this document created |
 | 2026-11-30 | Visibility rules settled and built (§6); two mid-map islands added to the default scenario; US radar 360 units |
+| 2026-11-30 | Gunfire rules settled and built (§7) |
 
-## 12. How we work (Jim, Claude, Grok)
+## 13. How we work (Jim, Claude, Grok)
 
 - Jim owns all design decisions.
 - Claude and Grok both read this file before suggesting or changing anything.
