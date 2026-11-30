@@ -60,6 +60,13 @@
   const RADAR_FIRE = 0.6;        // US firing at an unidentified radar contact
   const GUNNERY = { US: 1.0, IJN: 1.1 }; // Japanese gunnery edge, dulled to +10%
 
+  // ---- Identification and tracking (DESIGN.md §6) ----
+  const ID_TYPE = 0.75;   // within 75% of eyesight range: ship type known (cruiser / destroyer)
+  const ID_NAME = 0.5;    // within 50% of eyesight range: the actual ship is identified
+  const TRACK_LEN = 8;    // sightings remembered per contact
+  const EST_SPREAD = 20;  // uncertainty circle grows by this much (plus speed) each turn
+  const EST_MAX_TURNS = 8;
+
   const TURN_LIMIT = 20;
   const SUBSTEPS = 12; // movement resolved in small steps so turns arc
 
@@ -193,10 +200,62 @@
           if (d <= spotRange(state, e)) status = 'visual';
           else if (d <= RADAR[side]) status = 'radar';
         }
-        if (status) known[e.id] = { status, x: e.x, y: e.y, turn: state.turn };
-        else if (known[e.id] && known[e.id].status !== 'lost') known[e.id] = { ...known[e.id], status: 'lost' };
+        const prev = known[e.id];
+        if (status) {
+          // identification ladder: unidentified -> type -> name, by how close the nearest eyes are.
+          // Kept while the contact is tracked without a break; a contact found again after being lost starts over.
+          let level = 0;
+          if (status === 'visual') {
+            for (const o of mine) {
+              if (!lineOfSight(state, o.x, o.y, e.x, e.y)) continue;
+              const r = Math.hypot(e.x - o.x, e.y - o.y) / spotRange(state, e);
+              if (r <= ID_NAME) level = Math.max(level, 2);
+              else if (r <= ID_TYPE) level = Math.max(level, 1);
+            }
+          }
+          const track = prev ? prev.track.filter((t) => t.turn !== state.turn) : [];
+          track.push({ x: e.x, y: e.y, turn: state.turn });
+          known[e.id] = { status, x: e.x, y: e.y, turn: state.turn, id: prev && prev.status !== 'lost' ? Math.max(level, prev.id) : level, track: track.slice(-TRACK_LEN) };
+        } else if (prev && prev.status !== 'lost') known[e.id] = { ...prev, status: 'lost' };
       }
     }
+  }
+
+  // What a side calls a contact, given how well it has been identified.
+  const TYPE_NAME = { DD: 'Destroyer', CL: 'Cruiser', CA: 'Cruiser' };
+  function contactName(state, side, id) {
+    const c = state.contacts[side][id], ship = state.ships.find((s) => s.id === id);
+    if (!c || !ship) return 'Unknown';
+    if (c.id >= 2) return ship.name;
+    if (c.id >= 1) return TYPE_NAME[ship.cls];
+    return 'Unidentified ship';
+  }
+  function contactDetail(state, side, id) {
+    const c = state.contacts[side][id], ship = state.ships.find((s) => s.id === id);
+    if (!c || !ship) return '';
+    return c.id >= 2 ? SHIP_CLASSES[ship.cls].name : c.id >= 1 ? 'type known, name not yet' : 'unidentified';
+  }
+
+  // Dead reckoning for a lost contact: project its last known course and speed.
+  // Returns null unless the contact is lost. Uncertainty grows every turn.
+  function estimate(state, side, id) {
+    const c = state.contacts[side][id];
+    if (!c || c.status !== 'lost') return null;
+    const tr = c.track, b = tr[tr.length - 1], a = tr.length > 1 ? tr[tr.length - 2] : null;
+    const dt = a ? Math.max(1, b.turn - a.turn) : 1;
+    const vx = a ? (b.x - a.x) / dt : 0, vy = a ? (b.y - a.y) / dt : 0;
+    const v = Math.hypot(vx, vy);
+    const n = Math.max(1, Math.min(EST_MAX_TURNS, state.turn - 1 - b.turn));
+    const points = [];
+    for (let k = 1; k <= n; k++) {
+      points.push({
+        x: Math.max(0, Math.min(MAP.width, b.x + vx * k)), y: Math.max(0, Math.min(MAP.height, b.y + vy * k)),
+        r: EST_SPREAD * k + 0.4 * v * k, turn: b.turn + k,
+      });
+    }
+    let speedName = 'stop', best = Infinity;
+    for (const sp of SPEED_ORDER) { const d = Math.abs(SPEEDS[sp] - v); if (d < best) { best = d; speedName = sp; } }
+    return { from: b, points, course: a ? Math.round(headingTo(a.x, a.y, b.x, b.y) + 90) % 360 : null, speed: a ? speedName : null, lastSeen: b.turn };
   }
 
   // Enemy ships a side currently knows about (visual or radar), for display and AI.
@@ -280,7 +339,7 @@
         shots.push({ from: ship.id, to: sol.target.id, hit, x1: ship.x, y1: ship.y, x2: sol.target.x, y2: sol.target.y });
       }
       damage[sol.target.id] = (damage[sol.target.id] || 0) + hits;
-      state.lastReport.push(`${ship.name} fired at ${sol.contact.status === 'radar' ? 'a radar contact' : sol.target.name}: ${hits}/${GUNS[ship.cls].shots} hits (${Math.round(p * 100)}%)`);
+      state.lastReport.push(`${ship.name} fired at ${ship.side === 'US' ? contactName(state, 'US', sol.target.id).replace(/^Unidentified ship$/, 'an unidentified ship') : sol.target.name}: ${hits}/${GUNS[ship.cls].shots} hits (${Math.round(p * 100)}%)`);
     }
     for (const [id, dmg] of Object.entries(damage)) {
       if (!dmg) continue;
@@ -374,7 +433,8 @@
   global.Rules = {
     MAP, SPEEDS, SPEED_ORDER, SHIP_CLASSES, VISIBILITY, RADAR, GUNS,
     fireSolution, hitChance, maxSpeed,
-    createGame, setVisibility, sightRange, spotRange, lineOfSight, updateContacts, knownEnemies, setOrders, planPath, resolveTurn, scriptedOrders,
+    createGame, setVisibility, sightRange, spotRange, lineOfSight, updateContacts, knownEnemies,
+    contactName, contactDetail, estimate, ID_TYPE, ID_NAME, setOrders, planPath, resolveTurn, scriptedOrders,
     headingTo, normAngle, angleDiff, onLand,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

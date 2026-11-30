@@ -102,3 +102,44 @@ details[open] summary { margin-bottom: 6px; }
   #dash { border-left: 0; border-top: 1px solid var(--line); }
 }
 @media (prefers-reduced-motion: reduce) { .sw input::after { transition: none; } }
+
+/* ---------- fleet picture layer switches ---------- */
+.layer { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px 10px; margin-top: 6px; min-height: 52px; background: #1b3146; color: #cfdbe5; }
+.layer.on { background: #2a2414; border-color: var(--accent); color: var(--ink); }
+.layer .knob { width: 34px; height: 20px; border-radius: 10px; background: #31475c; position: relative; flex: none; }
+.layer .knob::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 7px; background: #9fb0bf; transition: left .12s; }
+.layer.on .knob { background: var(--accent); }
+.layer.on .knob::after { left: 17px; background: #fff; }
+.layer-txt { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.layer-name { display: flex; align-items: center; gap: 7px; font-size: 15px; }
+.layer .small { opacity: .8; }
+.swatch { width: 13px; height: 13px; border-radius: 3px; flex: none; box-sizing: border-box; }
+button kbd { opacity: .75; }
+
+/* ---------- my ships with weapons buttons ---------- */
+.shiprow { display: flex; gap: 6px; align-items: stretch; margin-top: 5px; }
+.shiprow .ship { margin-top: 0; flex: 1; }
+.shiprow.sel .ship { border-color: #f0d25a; box-shadow: 0 0 0 1px #f0d25a inset; }
+.shiprow.sunk .ship { opacity: .45; text-decoration: line-through; }
+.weap { color: #ffd0c4; border-color: #8a3b23; background: #2a1712; font-size: 13px; }
+.weapbig { color: #ffd0c4; border-color: #8a3b23; background: #2a1712; margin-top: 4px; min-height: 42px; }
+.weap:hover:not(:disabled), .weapbig:hover:not(:disabled) { background: #3a2018; }
+
+/* ---------- weapons screen ---------- */
+#app.weapons { grid-template-columns: minmax(0, 1fr) 440px; }
+#app.weapons #dash { background: #0f1e2b; border-left: 2px solid #8a3b23; }
+.weap-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.weap-title { font-size: 22px; margin: 0; font-weight: normal; }
+.tabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+.tabs button { flex: 1; }
+h2.sec { font-size: 16px; color: var(--ink); margin: 0; }
+.wtable { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 14px; }
+.wtable th { font-size: 11px; font-weight: normal; color: var(--muted); text-align: left; padding: 4px 4px; }
+.wtable td { padding: 6px 4px; border-top: 1px solid var(--line); vertical-align: middle; }
+.wtable .num { text-align: right; white-space: nowrap; }
+.wtable .hit { color: #ffd0c4; }
+.wtable .act { text-align: right; }
+.wtable button { font-size: 13px; min-height: 36px; }
+button.targeted { background: var(--danger); border-color: #e0664c; color: #fff; }
+.seg3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; flex: 1; }
+@media (max-width: 760px) { #app.weapons { grid-template-columns: 1fr; } }

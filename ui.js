@@ -1,5 +1,6 @@
-// ui.js — the HTML dashboard (right-hand panel). No game rules here; it reads
-// the game state from rules.js and sends orders back through Rules.setOrders.
+// ui.js — the HTML dashboard: the fleet picture controls and the weapons screen.
+// No game rules here; it reads the game state from rules.js and sends orders
+// back through Rules.setOrders.
 (function () {
   'use strict';
   const R = window.Rules;
@@ -7,66 +8,71 @@
   const PLAYER = 'US';
   App.PLAYER = PLAYER;
 
-  // ---------- display toggles (every overlay can be switched on/off) ----------
-  const TOGGLES = [
-    { key: 'course', label: 'Planned course', color: '#ffffff', on: true },
-    { key: 'targets', label: 'Target lines', color: '#ff5a4a', on: false },
-    { key: 'eye', label: 'Eyesight range', color: '#f1e6c8', on: false },
-    { key: 'radar', label: 'Radar range', color: '#6fe0a8', on: false },
-    { key: 'guns', label: 'Gun range', color: '#ff7a5c', on: false },
-    { key: 'contacts', label: 'Radar contacts', color: '#6fe0a8', on: true },
-    { key: 'lastKnown', label: 'Last known', color: '#b59a94', on: true },
-    { key: 'wakes', label: 'Wakes', color: '#d8e8f5', on: false },
-    { key: 'names', label: 'Ship names', color: '#d7e6f3', on: true },
-    { key: 'hp', label: 'Hit points', color: '#e0b84a', on: true },
-    { key: 'grid', label: 'Map grid', color: '#4b6f91', on: false },
-    { key: 'tint', label: 'Night darkness', color: '#02060c', on: true },
-    { key: 'shells', label: 'Shell animation', color: '#ffe08a', on: true },
+  // ---------- fleet picture layers (main switches) and other display options ----------
+  const LAYERS = [
+    { key: 'vis', label: 'Visual', desc: 'White edge · what any ship can see', key2: 'V', sw: 'background:#2b5a78;border:2px solid #f2f7fb' },
+    { key: 'radar', label: 'Radar', desc: 'Green edge · radar cover', key2: 'R', sw: 'background:#0f3a35;border:2px solid #45e09a' },
+    { key: 'est', label: 'Estimated tracks', desc: 'Where lost contacts probably are', key2: 'E', sw: 'background:transparent;border:2px dashed #ff8f6b' },
+    { key: 'course', label: 'Planned courses', desc: 'Where my ships steer this turn', key2: 'C', sw: 'background:transparent;border:2px solid #ffffff' },
   ];
-  const DEFAULTS = Object.fromEntries(TOGGLES.map((t) => [t.key, t.on]));
-  DEFAULTS.scopeAll = false; // rings/course/target lines: selected ship only, or all my ships
+  const MORE = [
+    { key: 'names', label: 'Names and labels', on: true },
+    { key: 'hp', label: 'Hit points', on: true },
+    { key: 'wakes', label: 'Wakes', on: false },
+    { key: 'grid', label: 'Map grid', on: false },
+    { key: 'shells', label: 'Shell animation', on: true },
+  ];
+  const DEFAULTS = { vis: true, radar: true, est: true, course: true };
+  for (const m of MORE) DEFAULTS[m.key] = m.on;
+  const STORE = 'naval.settings.v3';
 
   function loadSettings() {
-    try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('naval.settings') || '{}') }; }
+    try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(STORE) || '{}') }; }
     catch (e) { return { ...DEFAULTS }; }
   }
   function saveSettings() {
-    try { localStorage.setItem('naval.settings', JSON.stringify(App.settings)); } catch (e) { /* storage unavailable */ }
+    try { localStorage.setItem(STORE, JSON.stringify(App.settings)); } catch (e) { /* storage unavailable */ }
   }
 
   App.settings = loadSettings();
   App.state = R.createGame(6);
   App.selectedId = 'us1';
-  App.mode = 'steer'; // 'steer' | 'target'
-  App.busy = false;   // true while a turn is animating
-  App.history = [];   // [{turn, lines}] combat log
+  App.screen = 'fleet'; // 'fleet' | 'weapons'
+  App.busy = false;     // true while a turn is animating
+  App.history = [];     // [{turn, lines}] combat log
 
   App.selected = () => App.state.ships.find((s) => s.id === App.selectedId);
 
   // ---------- helpers ----------
   const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const cap = (s) => s[0].toUpperCase() + s.slice(1);
   function hpBar(s) {
     const f = s.hp / s.maxHp;
     return `<div class="hpbar ${f <= 0.3 ? 'low' : f <= 0.5 ? 'mid' : ''}"><i style="width:${Math.round(f * 100)}%"></i></div>`;
   }
-  function targetInfo(ship) {
-    const st = App.state;
-    if (!ship || !ship.orders.target) return { name: 'None — holding fire', odds: '' };
-    const tgt = st.ships.find((x) => x.id === ship.orders.target);
-    const c = tgt && st.contacts[PLAYER][tgt.id];
-    const name = !tgt ? 'None' : c && c.status === 'radar' ? 'Radar contact' : tgt.name;
-    const sol = tgt && R.fireSolution(st, ship, tgt.id);
-    return { name, odds: sol ? `${Math.round(R.hitChance(st, ship, sol) * 100)}% per shot` : 'No shot (out of range or sight)' };
+  function idTag(c) {
+    if (c.status === 'lost') return `<span class="tag lost">lost · T${c.turn}</span>`;
+    if (c.status === 'radar') return '<span class="tag radar">radar</span>';
+    return `<span class="tag visual">${c.id >= 2 ? 'identified' : c.id >= 1 ? 'type known' : 'unidentified'}</span>`;
   }
 
   // ---------- render ----------
   function render() {
-    const st = App.state, ship = App.selected(), S = App.settings;
     const dash = document.getElementById('dash');
     const scroll = dash.scrollTop;
-    const vis = R.VISIBILITY[st.visibility];
-    const canAct = !App.busy && !st.over;
+    dash.innerHTML = App.screen === 'weapons' ? renderWeapons() : renderFleet();
+    dash.scrollTop = App._lastScreen === App.screen ? scroll : 0;
+    App._lastScreen = App.screen;
+    document.getElementById('app').classList.toggle('weapons', App.screen === 'weapons');
+    const banner = document.getElementById('modeBanner');
+    banner.hidden = App.screen !== 'weapons';
+    const ship = App.selected();
+    banner.textContent = ship ? `Weapons · ${ship.name} · click an enemy to target · Esc to return` : 'Weapons';
+  }
 
+  function renderFleet() {
+    const st = App.state, ship = App.selected(), S = App.settings;
+    const canAct = !App.busy && !st.over;
     let html = '';
 
     // Battle
@@ -75,33 +81,54 @@
       const who = st.winner === 'US' ? 'American victory' : st.winner === 'IJN' ? 'Japanese victory' : 'Battle over — time ran out';
       html += `<div class="banner"><b>${who}</b><br><span class="small">Reload the page to play again.</span></div>`;
     }
-    html += `<div class="row spread"><span class="big">Turn ${Math.min(st.turn, st.turnLimit)} <span class="muted small">of ${st.turnLimit}</span></span></div>`;
-    html += `<div class="row"><label class="grow small muted" for="visSel">Visibility${st.turn === 1 ? ' (set before turn 1 ends)' : ''}</label></div>
+    html += `<div class="row spread"><span class="big">Turn ${Math.min(st.turn, st.turnLimit)} <span class="muted small">of ${st.turnLimit}</span></span></div>
+      <div class="row"><label class="grow small muted" for="visSel">Visibility${st.turn === 1 ? ' (set before turn 1 ends)' : ''}</label></div>
       <div class="row"><select id="visSel" ${st.turn !== 1 || App.busy ? 'disabled' : ''}>${R.VISIBILITY.slice(1).map((v, i) =>
-        `<option value="${i + 1}" ${st.visibility === i + 1 ? 'selected' : ''}>${i + 1}/10 · ${esc(v.name)}</option>`).join('')}</select></div>`;
-    html += `<div class="row" style="margin-top:10px"><button class="primary" data-act="endTurn" ${canAct ? '' : 'disabled'}>${App.busy ? 'Resolving…' : 'End Turn ▶'}</button></div>`;
-    html += `</section>`;
+        `<option value="${i + 1}" ${st.visibility === i + 1 ? 'selected' : ''}>${i + 1}/10 · ${esc(v.name)}</option>`).join('')}</select></div>
+      <div class="row" style="margin-top:10px"><button class="primary" data-act="endTurn" ${canAct ? '' : 'disabled'}>${App.busy ? 'Resolving…' : 'End Turn ▶'}</button></div>
+      </section>`;
 
-    // Selected ship
+    // Layers
+    html += `<section class="card"><h2>Fleet picture · switch any combination</h2>${LAYERS.map((l) => `
+      <button class="layer ${S[l.key] ? 'on' : ''}" data-act="layer" data-v="${l.key}" aria-pressed="${S[l.key] ? 'true' : 'false'}">
+        <span class="knob"></span><span class="layer-txt"><span class="layer-name"><span class="swatch" style="${l.sw}"></span>${esc(l.label)}</span>
+        <span class="small">${esc(l.desc)}</span></span><kbd>${l.key2}</kbd></button>`).join('')}</section>`;
+
+    // Selected ship: steering
     if (ship && !ship.sunk) {
-      const cls = R.SHIP_CLASSES[ship.cls], g = R.GUNS[ship.cls], max = R.maxSpeed(ship), t = targetInfo(ship);
-      html += `<section class="card"><h2>Selected ship</h2>
+      const cls = R.SHIP_CLASSES[ship.cls], max = R.maxSpeed(ship);
+      html += `<section class="card"><h2>Selected ship · click the map to steer</h2>
         <div class="row spread"><b>${esc(ship.name)}</b><span class="muted small">${esc(cls.name)}</span></div>
         <div class="row"><span class="small">${ship.hp}/${ship.maxHp} HP</span>${hpBar(ship)}</div>
         ${ship.aground ? '<div class="row small" style="color:#ff9a7a">Aground — cannot move</div>' : ''}
-        <div class="row small muted" style="margin-top:9px">Speed</div>
         <div class="row"><div class="seg">${R.SPEED_ORDER.map((sp) => {
           const allowed = R.SPEEDS[sp] <= R.SPEEDS[max] && !ship.aground;
-          return `<button data-act="speed" data-v="${sp}" class="${ship.orders.speed === sp ? 'on' : ''}" ${allowed && canAct ? '' : 'disabled'}>${sp[0].toUpperCase() + sp.slice(1)}</button>`;
+          return `<button data-act="speed" data-v="${sp}" class="${ship.orders.speed === sp ? 'on' : ''}" ${allowed && canAct ? '' : 'disabled'}>${cap(sp)}</button>`;
         }).join('')}</div></div>
-        <div class="row small muted" style="margin-top:9px">Guns · range ${g.range} · ${g.shots} shot${g.shots > 1 ? 's' : ''} per turn</div>
-        <div class="row"><button class="grow danger ${App.mode === 'target' ? 'on' : ''}" data-act="targetMode" ${canAct ? '' : 'disabled'} title="T">🎯 ${App.mode === 'target' ? 'Choosing target…' : 'Target guns'}</button>
-          <button data-act="cease" ${canAct && ship.orders.target ? '' : 'disabled'}>Cease fire</button></div>
-        <div class="row small"><span class="muted">Target:</span><span class="grow">${esc(t.name)}</span></div>
-        ${t.odds ? `<div class="row small muted">${esc(t.odds)}</div>` : ''}
-        <div class="row small muted" style="margin-top:6px">Click the map to steer · max turn ${cls.maxTurn}°</div>
+        <div class="row small muted">Max turn ${cls.maxTurn}° per turn · keys 1–4 set speed</div>
       </section>`;
     }
+
+    // My ships
+    html += `<section class="card"><h2>My ships</h2>${st.ships.filter((s) => s.side === PLAYER).map((s) => `
+      <div class="shiprow ${s.id === App.selectedId ? 'sel' : ''} ${s.sunk ? 'sunk' : ''}">
+        <button class="ship" data-act="select" data-v="${s.id}" ${s.sunk ? 'disabled' : ''}>
+          <span>${esc(s.name)}</span><span class="small muted">${s.sunk ? 'sunk' : s.aground ? 'aground' : `${s.hp}/${s.maxHp} · ${cap(s.orders.speed)}`}</span>${hpBar(s)}
+        </button>
+        <button class="weap" data-act="weapons" data-v="${s.id}" ${s.sunk || !canAct ? 'disabled' : ''}>Weapons</button>
+      </div>`).join('')}
+      <div class="row"><button class="grow weapbig" data-act="weapons" ${canAct ? '' : 'disabled'}>Open weapons screen <kbd>W</kbd></button></div>
+    </section>`;
+
+    // Enemy contacts
+    const contacts = Object.entries(st.contacts[PLAYER]);
+    html += `<section class="card"><h2>Enemy contacts</h2>`;
+    html += contacts.length ? contacts.map(([id, c]) => {
+      const e = R.estimate(st, PLAYER, id);
+      const extra = e && e.course !== null ? ` <span class="muted small">est. ${String(e.course).padStart(3, '0')}° ${e.speed}</span>` : '';
+      return `<div class="contact"><span>${esc(R.contactName(st, PLAYER, id))}${extra}</span>${idTag(c)}</div>`;
+    }).join('') : `<p class="small muted" style="margin:0">No enemy ships detected.</p>`;
+    html += `<p class="small muted" style="margin:6px 0 0">Ships are identified in stages as range closes: unidentified → type → name.</p></section>`;
 
     // Last turn
     const last = App.history[App.history.length - 1];
@@ -109,56 +136,60 @@
     html += last && last.lines.length ? reportList(last.lines) : `<p class="small muted" style="margin:0">No shots fired yet.</p>`;
     html += `</section>`;
 
-    // Fleet
-    html += `<section class="card"><h2>My fleet</h2>${st.ships.filter((s) => s.side === PLAYER).map((s) => `
-      <button class="ship ${s.id === App.selectedId ? 'sel' : ''} ${s.sunk ? 'sunk' : ''}" data-act="select" data-v="${s.id}" ${s.sunk ? 'disabled' : ''}>
-        <span>${esc(s.name)}</span><span class="small muted">${s.sunk ? 'sunk' : s.aground ? 'aground' : `${s.hp}/${s.maxHp}`}</span>${hpBar(s)}
-      </button>`).join('')}
-      <div class="row small muted" style="margin-top:6px">Tab selects the next ship</div></section>`;
-
-    // Enemy sightings
-    const contacts = Object.entries(st.contacts[PLAYER]);
-    html += `<section class="card"><h2>Enemy sightings</h2>`;
-    html += contacts.length ? contacts.map(([id, c]) => {
-      const e = st.ships.find((x) => x.id === id);
-      const name = c.status === 'visual' ? `${e.name} <span class="muted small">${R.SHIP_CLASSES[e.cls].name}</span>` : c.status === 'radar' ? 'Unknown ship' : 'Lost contact';
-      const tag = c.status === 'visual' ? 'in sight' : c.status === 'radar' ? 'radar' : `last seen T${c.turn}`;
-      return `<div class="contact"><span>${name}</span><span class="tag ${c.status}">${tag}</span></div>`;
-    }).join('') : `<p class="small muted" style="margin:0">No enemy ships sighted.</p>`;
-    html += `</section>`;
-
-    // Display toggles
-    html += `<section class="card"><h2>Display</h2><div class="toggles">${TOGGLES.map((t) => `
-      <label class="sw"><input type="checkbox" data-toggle="${t.key}" ${S[t.key] ? 'checked' : ''}>
-      <span class="sw-dot" style="background:${t.color}"></span>${esc(t.label)}</label>`).join('')}</div>
-      <div class="row" style="margin-top:8px"><label class="small muted" for="scopeSel" style="white-space:nowrap">Rings &amp; lines for</label>
-        <select id="scopeSel"><option value="sel" ${S.scopeAll ? '' : 'selected'}>Selected ship</option><option value="all" ${S.scopeAll ? 'selected' : ''}>All my ships</option></select></div>
-      <div class="row"><button class="grow" data-act="allOff">All off</button><button class="grow" data-act="defaults">Defaults</button></div>
+    // More display options + view
+    const z = App.scene ? App.scene.userZoom : 1;
+    html += `<section class="card"><details ${App.moreOpen ? 'open' : ''} id="moreDetails"><summary>More display options</summary>
+      <div class="toggles">${MORE.map((t) => `<label class="sw"><input type="checkbox" data-toggle="${t.key}" ${S[t.key] ? 'checked' : ''}>${esc(t.label)}</label>`).join('')}</div>
+      <div class="row"><button class="grow" data-act="defaults">Reset display</button></div></details>
+      <div class="row"><button data-act="zoomOut" aria-label="Zoom out">−</button><button class="grow" data-act="fit">Fit map · ${z.toFixed(1)}×</button><button data-act="zoomIn" aria-label="Zoom in">+</button></div>
     </section>`;
 
-    // View
-    const z = App.scene ? App.scene.userZoom : 1;
-    html += `<section class="card"><h2>View</h2><div class="row">
-      <button data-act="zoomOut" title="−">−</button><button class="grow" data-act="fit" title="F">Fit map · ${z.toFixed(1)}×</button><button data-act="zoomIn" title="+">+</button>
-      </div><div class="row small muted">Scroll or pinch to zoom · drag to pan</div></section>`;
-
-    // Combat log
+    // Combat log + help
     html += `<section class="card"><details ${App.logOpen ? 'open' : ''} id="logDetails"><summary>Combat log</summary><div class="log">${
       App.history.length ? App.history.slice().reverse().map((h) => `<h3>Turn ${h.turn}</h3>${reportList(h.lines)}`).join('') : '<p class="small muted">Empty.</p>'
     }</div></details></section>`;
-
-    // Help
     html += `<section class="card"><details><summary>Controls</summary><ul class="help">
-      <li><b>Steer:</b> select a ship, click the sea where you want it to head.</li>
-      <li><b>Target:</b> press 🎯 Target guns (or T), then click an enemy or radar contact.</li>
-      <li><b>Keys:</b> Enter = end turn · T = target · Esc = cancel · 1–4 = speed · Tab = next ship · F = fit · D = dashboard.</li>
-      <li>All circles and lines are off until you switch them on under <b>Display</b>.</li></ul></details></section>`;
+      <li><b>Steer:</b> select a ship, click the sea where it should head. Set speed with the buttons or 1–4.</li>
+      <li><b>Fight:</b> open the weapons screen (W) to choose targets.</li>
+      <li><b>Layers:</b> V visual · R radar · E estimates · C courses.</li>
+      <li><b>Keys:</b> Enter = end turn · Tab = next ship · F = fit · D = dashboard · +/− = zoom.</li></ul></details></section>`;
+    return html;
+  }
 
-    dash.innerHTML = html;
-    dash.scrollTop = scroll;
+  function renderWeapons() {
+    const st = App.state, ship = App.selected();
+    const canAct = !App.busy && !st.over;
+    const mine = st.ships.filter((s) => s.side === PLAYER);
+    let html = `<div class="weap-head"><h2 class="weap-title">Weapons</h2><button data-act="fleet">Back <kbd>Esc</kbd></button></div>`;
+    html += `<div class="tabs" role="tablist">${mine.map((s) => `<button role="tab" aria-selected="${s.id === App.selectedId}" class="${s.id === App.selectedId ? 'on' : ''}" data-act="select" data-v="${s.id}" ${s.sunk ? 'disabled' : ''}>${esc(s.name.replace('USS ', ''))}</button>`).join('')}</div>`;
+    if (!ship || ship.sunk) return html + `<p class="muted">No ship selected.</p>`;
+    const g = R.GUNS[ship.cls];
 
-    document.getElementById('modeBanner').hidden = App.mode !== 'target';
-    document.getElementById('map').classList.toggle('targeting', App.mode === 'target');
+    // Guns
+    const rows = Object.entries(st.contacts[PLAYER]).filter(([, c]) => c.status !== 'lost').map(([id, c]) => {
+      const t = st.ships.find((x) => x.id === id);
+      const sol = R.fireSolution(st, ship, id);
+      const d = Math.round(Math.hypot(t.x - ship.x, t.y - ship.y));
+      const isT = ship.orders.target === id;
+      const btn = isT ? `<button class="targeted" aria-pressed="true" data-act="cease">Targeted</button>`
+        : sol ? `<button data-act="target" data-v="${id}" ${canAct ? '' : 'disabled'}>Target</button>` : `<button disabled>No shot</button>`;
+      return `<tr><td><span>${esc(R.contactName(st, PLAYER, id))}</span><br><span class="small muted">${c.status === 'radar' ? 'radar only' : esc(R.contactDetail(st, PLAYER, id))}</span></td>
+        <td class="num">${d}</td><td class="num hit">${sol ? Math.round(R.hitChance(st, ship, sol) * 100) + '%' : d > g.range ? 'out of range' : 'blocked'}</td><td class="act">${btn}</td></tr>`;
+    }).join('');
+    const tgt = ship.orders.target && st.ships.find((x) => x.id === ship.orders.target);
+    html += `<section class="card"><div class="row spread"><h2 class="sec">Guns</h2><span class="small muted">range ${g.range} · ${g.shots} shot${g.shots > 1 ? 's' : ''} per turn</span></div>
+      ${rows ? `<table class="wtable"><thead><tr><th>Contact</th><th class="num">Range</th><th class="num">Hit</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="small muted">No enemy ships seen or on radar.</p>'}
+      <div class="row spread" style="margin-top:8px"><span class="small muted">${tgt ? `Will fire at ${esc(R.contactName(st, PLAYER, tgt.id))} when the turn ends.` : 'Holding fire. At night, firing gives your position away.'}</span>
+      <button data-act="cease" ${tgt && canAct ? '' : 'disabled'}>Hold fire</button></div>
+      <p class="small muted" style="margin:6px 0 0">You can also click an enemy on the map to target it. Americans may fire at radar contacts at a penalty.</p></section>`;
+
+    // Torpedoes (rules not designed yet)
+    html += `<section class="card"><div class="row spread"><h2 class="sec">Torpedoes</h2><span class="small muted">${ship.cls === 'DD' ? 'design pending' : 'none'}</span></div>
+      ${ship.cls === 'DD' ? `<div class="row small"><span class="muted" style="width:60px">Spread</span><div class="seg3"><button disabled>Narrow</button><button disabled class="on">Medium</button><button disabled>Wide</button></div></div>
+      <div class="row"><button class="grow" disabled>Launch torpedoes · comes with the torpedo rules</button></div>` : '<p class="small muted" style="margin:0">This ship carries no torpedo tubes.</p>'}</section>`;
+
+    html += `<div class="row"><button class="primary" data-act="fleet">Done · back to the fleet picture</button></div>`;
+    return html;
   }
 
   function reportList(lines) {
@@ -171,27 +202,26 @@
   // ---------- actions ----------
   function changed() { render(); if (App.scene) App.scene.refresh(); }
 
-  function setMode(m) { App.mode = m; changed(); }
-
   function act(name, v) {
     const ship = App.selected(), st = App.state;
     switch (name) {
-      case 'endTurn': if (!App.busy && !st.over && App.scene) { App.mode = 'steer'; App.scene.endTurn(); } break;
+      case 'endTurn': if (!App.busy && !st.over && App.scene) { App.screen = 'fleet'; App.scene.endTurn(); } break;
       case 'speed': if (ship) { R.setOrders(st, ship.id, { speed: v }); changed(); } break;
-      case 'targetMode': setMode(App.mode === 'target' ? 'steer' : 'target'); break;
+      case 'layer': App.settings[v] = !App.settings[v]; saveSettings(); changed(); break;
+      case 'weapons': if (v) App.selectedId = v; App.screen = 'weapons'; changed(); break;
+      case 'fleet': App.screen = 'fleet'; changed(); break;
+      case 'target': if (ship) { R.setOrders(st, ship.id, { target: v }); changed(); } break;
       case 'cease': if (ship) { R.setOrders(st, ship.id, { target: null }); changed(); } break;
-      case 'select': App.selectedId = v; App.mode = 'steer'; changed(); break;
+      case 'select': App.selectedId = v; changed(); break;
       case 'zoomIn': App.scene && App.scene.zoomBy(1.5); break;
       case 'zoomOut': App.scene && App.scene.zoomBy(1 / 1.5); break;
       case 'fit': App.scene && App.scene.fitView(); break;
-      case 'allOff': for (const t of TOGGLES) App.settings[t.key] = false; saveSettings(); changed(); break;
       case 'defaults': App.settings = { ...DEFAULTS }; saveSettings(); changed(); break;
     }
   }
   App.act = act;
   App.render = render;
   App.changed = changed;
-  App.setMode = setMode;
   App.nextShip = function () {
     const mine = App.state.ships.filter((s) => s.side === PLAYER && !s.sunk);
     if (!mine.length) return;
@@ -210,10 +240,12 @@
     dash.addEventListener('change', (e) => {
       const t = e.target;
       if (t.dataset.toggle) { App.settings[t.dataset.toggle] = t.checked; saveSettings(); changed(); }
-      else if (t.id === 'visSel') { R.setVisibility(App.state, +t.value); changed(); }
-      else if (t.id === 'scopeSel') { App.settings.scopeAll = t.value === 'all'; saveSettings(); changed(); }
+      else if (t.id === 'visSel') { R.setVisibility(App.state, +t.value); if (App.scene) App.scene.updateCoverage(); changed(); }
     });
-    dash.addEventListener('toggle', (e) => { if (e.target.id === 'logDetails') App.logOpen = e.target.open; }, true);
+    dash.addEventListener('toggle', (e) => {
+      if (e.target.id === 'logDetails') App.logOpen = e.target.open;
+      if (e.target.id === 'moreDetails') App.moreOpen = e.target.open;
+    }, true);
 
     const app = document.getElementById('app');
     const toggleDash = () => { app.classList.toggle('dash-hidden'); };
@@ -223,8 +255,12 @@
       if (e.target.closest && e.target.closest('select, input')) return;
       const k = e.key;
       if (k === 'Enter') { if (e.target.closest && e.target.closest('button')) return; e.preventDefault(); act('endTurn'); }
-      else if (k === 't' || k === 'T') act('targetMode');
-      else if (k === 'Escape') setMode('steer');
+      else if (k === 'Escape') act('fleet');
+      else if (k === 'w' || k === 'W') act(App.screen === 'weapons' ? 'fleet' : 'weapons');
+      else if (k === 'v' || k === 'V') act('layer', 'vis');
+      else if (k === 'r' || k === 'R') act('layer', 'radar');
+      else if (k === 'e' || k === 'E') act('layer', 'est');
+      else if (k === 'c' || k === 'C') act('layer', 'course');
       else if (k >= '1' && k <= '4') { const sp = R.SPEED_ORDER[+k - 1]; const s = App.selected(); if (s && R.SPEEDS[sp] <= R.SPEEDS[R.maxSpeed(s)]) act('speed', sp); }
       else if (k === 'Tab') { e.preventDefault(); App.nextShip(); }
       else if (k === 'f' || k === 'F') act('fit');
@@ -234,6 +270,6 @@
     });
   }
 
-  document.addEventListener('DOMContentLoaded', () => { wire(); render(); });
-  if (document.readyState !== 'loading') { wire(); render(); }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { wire(); render(); });
+  else { wire(); render(); }
 })();

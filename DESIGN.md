@@ -1,7 +1,7 @@
 # Naval Game — Design Document
 
 **Owner:** Jim Tavares · **Contributors:** Claude, Grok
-**Status:** Prototype playable: map, movement, zoom, visibility, radar, gunfire, and the dashboard UI. Last updated 2026-11-30.
+**Status:** Prototype playable: map, movement, zoom, visibility, radar, gunfire, the CIC fleet picture and the weapons screen. Last updated 2026-11-30.
 
 > This file is the single source of truth for the game's design. Code follows this document, not the other way round. When a decision changes, update this file in the same commit as the code.
 
@@ -30,6 +30,7 @@ A web-based, turn-based WWII naval surface battle game — **destroyers and crui
 | Battles | Day **and** night (weather, smoke, radar fire, seaplane spotting) |
 | Aircraft | Limited to **seaplanes** for spotting and flares |
 | View | Full view of the whole field, with zoom in on specific situations |
+| Display model | A **Combat Information Center fleet picture**: land and water are always known; everything about the enemy comes only from what my ships can see or hold on radar, shared instantly across my fleet (§8). |
 | AI opponent | Driven by API calls to Claude or Grok. Jim designs the AI behaviour. |
 | Tech | Phaser 3 (v3.90.0, bundled as `phaser.min.js`) for visuals + our own rules module. (boardgame.io considered and dropped — no longer maintained.) |
 
@@ -83,11 +84,15 @@ Settled 2026-11-30.
 | Wake | Faster ships are easier to see: Stop ×0.85, Slow ×0.9, Half ×1.0, Full ×1.2. |
 | American radar | Detects ships out to **360 units**, day or night, but only as an **unknown "radar contact"**. Eyes are needed to identify. Radar outranges eyes from Dusk (level 5) onward. Japanese have no radar. |
 | Islands | Block eyes and radar completely (line of sight). |
-| Lost contacts | When an enemy drops out of sight, a faded marker stays at its **last known position** ("last seen T*n*"). |
+| Shared picture | All my ships pool what they detect instantly (perfect communications, for now). A ship is detected if **any** of my ships can see it or hold it on radar. |
+| Identification | Contacts are identified in stages. **Radar:** always "unidentified". **By eye:** beyond 75% of eyesight range = "unidentified ship"; within 75% = **type** (cruiser or destroyer); within 50% = **name** (e.g. Chokai, heavy cruiser). The best level is kept while the contact is tracked without a break; a contact found again after being lost starts over. |
+| Tracking | Each contact keeps its last 8 sightings (position and turn). |
+| Lost contacts | When an enemy drops out of sight and off radar, a marker stays at its **last known position** ("last seen T*n*"). |
+| Estimated position | For a lost contact, dead reckoning from its last two sightings: course and speed are projected forward one step per turn since it was lost (up to 8 turns), drawn as a dashed track ending in an **uncertainty circle** that grows each turn (20 units per turn plus 40% of its speed per turn). Shown as "Est. 030° · Half". The estimate can be wrong: the enemy may have turned. |
 | Gun flashes | At night, a ship that fires is revealed to the enemy for that turn. |
 | Conditions | Visibility is **fixed per battle**. Set before the first turn ends. Changing conditions (dawn, squalls) come later. |
 
-Display: the selected ship shows its eyesight ring (pale) and radar ring (green). The sea darkens with the visibility level. Enemy ships, names and wakes are shown only when seen by eye.
+Display: see §8. Coverage is drawn for a reference destroyer at half speed; a bigger or faster ship can be spotted slightly beyond the drawn edge.
 
 The placeholder Japanese AI plays by the same rules: it only knows what its own ships can see.
 
@@ -97,7 +102,7 @@ Settled 2026-11-30.
 
 | Rule | Detail |
 |---|---|
-| Targeting | Select one of your ships, tap an enemy to make it the target. Tap the same enemy again to cease fire. The target stays set until changed or sunk. No target = hold fire (stay hidden at night). |
+| Targeting | On the **weapons screen** (§8): pick a ship, then Target a contact in the guns table or click it on the map. Hold fire clears it. The target stays set until changed or sunk. No target = hold fire (stay hidden at night). |
 | What can be shot | Japanese: only ships they can **see**. Americans: ships they can see, **or radar contacts** at a penalty (radar fire). Needs line of sight (islands block shots). |
 | Gun range | Destroyer **250**, light cruiser **300**, heavy cruiser **400**. |
 | Salvo | Each ship fires once per turn: destroyer 1 shot, light cruiser 2, heavy cruiser 3. Each hit does 1 damage. |
@@ -105,30 +110,37 @@ Settled 2026-11-30.
 | Hit points | Destroyer **3**, light cruiser **5**, heavy cruiser **7**. |
 | Damage effects | At half hit points or less, a ship can't make Full speed. At 0 it sinks. |
 | Timing | Ships move → spotting → **everyone fires at once** → damage lands. A ship sunk this turn still fires. |
-| On screen | Shells, white splashes for misses, orange bursts for hits, a combat report (top left) with each salvo's hits and odds. The selected ship shows its gun-range ring (red) and a dashed line to its target with the hit chance in the bottom bar. |
+| On screen | Shells, white splashes for misses, orange bursts for hits. The dashboard's *Last turn* card and the combat log list each salvo's hits and odds. Gun ranges, target lines and hit chances appear only on the weapons screen. |
 | End of battle | If one side loses every ship, the battle ends at once with a victory. Otherwise it ends at the turn limit. |
 
 Dice are seeded and stored in the game state, so a battle can be replayed exactly.
 
-## 8. Screen layout and dashboard
+## 8. Screen layout: fleet picture and weapons screen
 
-Settled 2026-11-30. Goal: keep the map uncluttered. **Nothing is drawn on the map unless the player switches it on.**
+Settled 2026-11-30, from the CIC mockups (design canvas "Naval Game — CIC display mockups", style A). Goal: the main screen shows **where everything is**; anything about **shooting** lives on its own screen.
 
-- **Layout:** battle map on the left, **dashboard on the right** (HTML panel). The dashboard can be hidden (☰ Dashboard button or **D**) to give the map the full screen. On narrow screens (phones) the dashboard sits under the map.
-- **Resolution:** the map renders at the screen's full pixel density (sharp on high-resolution and Retina displays). Ship art is drawn 8× oversize so it stays sharp when zoomed in. Lines and labels keep a constant on-screen size at any zoom.
-- **Dashboard sections:**
-  - *Battle:* turn counter, visibility (set before turn 1 ends), End Turn.
-  - *Selected ship:* hit-point bar, speed buttons (Full greyed out when damaged), **🎯 Target guns** button, Cease fire, current target and hit chance.
-  - *Last turn:* the combat report for the turn just played.
-  - *My fleet:* every American ship with hit points; click to select.
-  - *Enemy sightings:* every known enemy, tagged in sight / radar / last seen.
-  - *Display:* on/off switches for every overlay (below), "All off", "Defaults", and whether rings and lines show for the selected ship only or all my ships.
-  - *View:* zoom in, zoom out, fit map.
-  - *Combat log:* every turn's report (collapsible). *Controls:* help.
-- **Overlay switches (default):** Planned course (on), Target lines (off), Eyesight range (off), Radar range (off), Gun range (off), Radar contacts (on), Last known positions (on), Wakes (off), Ship names (on), Hit points (on), Map grid (off), Night darkness (on), Shell animation (on). Choices are remembered in the browser.
-- **Targeting is its own mode.** Clicking the map normally steers. Press **🎯 Target guns** (or **T**): a banner appears, every enemy shows the selected ship's hit chance (or "no shot"), and the next click on an enemy or radar contact sets the target. **Esc** cancels.
-- **Map clicks:** click one of my ships to select it; click open sea to steer the selected ship.
-- **Keyboard:** Enter = end turn · T = target · Esc = cancel · 1–4 = speed · Tab = next ship · F = fit map · D = dashboard · +/− = zoom.
+**Fleet picture (main screen).** Map on the left, dashboard on the right (hide with ☰ or **D**; under the map on phones). Four layers, each switched on or off independently and overlaid in any combination:
+
+| Layer | Key | What it draws |
+|---|---|---|
+| **Visual** | V | Everything outside what my fleet can see is shaded dark, including the **shadow behind each island**. The seen area has a **white edge**. |
+| **Radar** | R | Everything outside radar cover is shaded, with its own island shadows. Radar cover has a light green tint and a **green edge**. With both on: inside white = seen; between white and green = radar only; dark = blind. |
+| **Estimated tracks** | E | For lost contacts: sighting history, dashed projected course, growing uncertainty circle, "Est. course · speed". |
+| **Planned courses** | C | Each of my ships' path for this turn, with its speed; red if it would run aground. |
+
+Land is always shown. Enemy ships, radar blips and last-known markers are always shown whatever the switches say: the switches control shading and estimates, not what you know. Unidentified ships are drawn as a plain grey silhouette; type and name appear as they are identified.
+
+Dashboard (fleet picture): Battle (turn, visibility, End Turn) · the four layer switches · Selected ship (speed buttons; click the map to steer) · My ships (each with a **Weapons** button) and **Open weapons screen** (W) · Enemy contacts with their identification tag (identified / type known / unidentified / radar / lost) and estimates · Last turn report · More display options (names and labels, hit points, wakes, map grid, shell animation) and zoom · Combat log · Controls.
+
+**Weapons screen.** Opened with **W** or a Weapons button; **Esc** returns. The dashboard widens into the weapons panel and the map switches to weapons view (planned courses hidden):
+- Ship tabs.
+- **Guns:** every enemy that is seen or on radar, with range, hit chance per shot (or "out of range" / "blocked"), and Target / Targeted / No shot; Hold fire. Enemies can also be targeted by clicking them on the map.
+- **Torpedoes:** placeholder for destroyers until the torpedo rules are designed; cruisers show "no torpedo tubes".
+- On the map: the selected ship's **gun range** (red), dashed **target lines**, and each contact's **hit chance**. None of these appear on the fleet picture.
+
+**Rendering.** Full screen pixel density; ship art drawn 8× oversize; lines and labels keep a constant on-screen size at any zoom; coverage layers drawn at 2 pixels per map unit.
+
+**Keyboard.** Enter = end turn · W = weapons screen · Esc = back · V / R / E / C = layers · 1–4 = speed · Tab = next ship · F = fit map · D = dashboard · +/− = zoom.
 
 ## 9. Turn sequence
 
@@ -152,8 +164,8 @@ Settled 2026-11-30. Goal: keep the map uncluttered. **Nothing is drawn on the ma
 ## 11. Code architecture
 
 - `rules.js` — **all game rules**, as plain data and pure functions. No drawing code. The game state is plain JSON so it can be saved, replayed, or sent to an AI opponent.
-- `main.js` — the battle map: Phaser drawing, animation and map input. Never contains game rules.
-- `ui.js` — the HTML dashboard: controls, display switches, fleet and sighting lists, combat log. Never contains game rules.
+- `main.js` — the battle map: Phaser drawing (including the coverage layers), animation and map input. Never contains game rules.
+- `ui.js` — the HTML dashboard: fleet picture controls and the weapons screen. Never contains game rules.
 - `style.css` — layout and dashboard styling.
 - `index.html` — page layout; loads Phaser, then `rules.js`, `ui.js`, `main.js`. Runs by double-clicking; no server needed.
 - **Rule:** tunable numbers (speeds, turn rates, ranges, nationality edges) live in one place in `rules.js` so they can be changed between playtests.
@@ -169,6 +181,10 @@ Settled 2026-11-30. Goal: keep the map uncluttered. **Nothing is drawn on the ma
 - PT boats and submarines — in or out?
 - Leaving the map: disengage, or not allowed?
 - Number of ships per side in a standard scenario.
+- **Identification ranges** (75% for type, 50% for name) are first guesses; tune in playtesting.
+- **Communications delay** between ships as a difficulty setting (today the shared picture is instant).
+- **Estimates inside the seen area:** an estimate can project into water my ships can see; the enemy is plainly not there, which tells the player it turned. Keep, or clip estimates to blind water?
+- **Look:** style A (dark CIC) is built. Style B (plotting table, paper and grease pencil) exists only as a mockup.
 - **Starting lineup balance:** the test scenario is US light cruiser + destroyer vs Japanese heavy cruiser + destroyer. With gunfire in, the heavy cruiser's range and hit points make the Japanese side much stronger. In computer-vs-computer test runs the Japanese won almost every decided battle. Needs an even lineup or a US advantage elsewhere.
 
 ## 13. Decision log
@@ -184,7 +200,8 @@ Settled 2026-11-30. Goal: keep the map uncluttered. **Nothing is drawn on the ma
 | 2026-11-30 | Repo on GitHub (public) so Grok can review; this document created |
 | 2026-11-30 | Visibility rules settled and built (§6); two mid-map islands added to the default scenario; US radar 360 units |
 | 2026-11-30 | Gunfire rules settled and built (§7) |
-| 2026-11-30 | UI overhaul: right-hand dashboard, every overlay switchable (default off for rings and lines), targeting mode, full-resolution rendering (§8) |
+| 2026-11-30 | UI overhaul: right-hand dashboard, every overlay switchable (default off for rings and lines), targeting mode, full-resolution rendering |
+| 2026-11-30 | Rethink: CIC fleet picture with visual / radar / estimate / course layers and island shadows; weapons moved to their own screen; identification in stages (unidentified → type → name); dead-reckoning estimates for lost contacts (§6, §8) |
 
 ## 14. How we work (Jim, Claude, Grok)
 

@@ -1,17 +1,18 @@
 // main.js — the battle map: drawing, animation and map input (Phaser).
-// Game rules live in rules.js; the dashboard lives in ui.js.
+// Game rules live in rules.js; the dashboard and weapons screen live in ui.js.
 (function () {
   'use strict';
   const R = window.Rules;
   const App = window.App;
   const PLAYER = App.PLAYER;
   const MAP_W = R.MAP.width, MAP_H = R.MAP.height;
-  const TEX = 8; // ship art is drawn 8x larger than shown, so it stays sharp when zoomed in
+  const TEX = 8;   // ship art is drawn 8x larger than shown, so it stays sharp when zoomed in
+  const COV = 2;   // coverage layers are drawn at 2 pixels per map unit
 
   const COLORS = {
     sea: 0x1d3b53, grid: 0x2b5175, land: 0x5b6b3a, landEdge: 0xc8b77a,
-    US: 0xa9c4dd, IJN: 0x9a9a9a, ijnMark: 0xc23b22, select: 0xffd54a,
-    plan: 0xffffff, wake: 0xd8e8f5, eye: 0xf1e6c8, radar: 0x6fe0a8, guns: 0xff7a5c, target: 0xff5a4a,
+    US: 0xa9c4dd, IJN: 0x9a9a9a, ijnMark: 0xc23b22, unknown: 0x8d969e, select: 0xffd54a,
+    plan: 0xffffff, wake: 0xd8e8f5, radar: 0x45e09a, guns: 0xff7a5c, target: 0xff5a4a, est: 0xff8f6b,
   };
   const FONT = 'Georgia, "Times New Roman", serif';
 
@@ -29,12 +30,14 @@
       this.seaGfx = this.add.graphics();
       this.gridGfx = this.add.graphics();
       this.landGfx = this.add.graphics();
-      this.dark = this.add.rectangle(MAP_W / 2, MAP_H / 2, MAP_W, MAP_H, 0x02060c, 0);
-      this.rangeGfx = this.add.graphics();
+      this.coastGfx = this.add.graphics();
+      this.makeCoverageLayers();
       this.wakeGfx = this.add.graphics();
+      this.estGfx = this.add.graphics();
       this.planGfx = this.add.graphics();
-      this.targetGfx = this.add.graphics();
+      this.weapGfx = this.add.graphics();
       this.selGfx = this.add.graphics();
+      this.contactGfx = this.add.graphics();
 
       this.shipSprites = {};
       this.labels = {};
@@ -43,13 +46,15 @@
         this.labels[s.id] = this.makeText(s.side === PLAYER ? '#d7e6f3' : '#f0c9c0');
         this.wakes[s.id] = [{ x: s.x, y: s.y }];
       }
-      this.contactGfx = this.add.graphics();
       this.contactText = {};
       this.aimText = {};
+      this.estText = {};
+      this.planText = {};
       for (const s of App.state.ships) {
-        if (s.side === PLAYER) continue;
+        if (s.side === PLAYER) { this.planText[s.id] = this.makeText('#ffffff', 11); continue; }
         this.contactText[s.id] = this.makeText('#e6c9c3');
-        this.aimText[s.id] = this.makeText('#ffd0c4', 13, true);
+        this.aimText[s.id] = this.makeText('#ffd0c4', 14, true);
+        this.estText[s.id] = this.makeText('#ff9f80', 12);
       }
       this.shotGfx = this.add.graphics();
 
@@ -57,6 +62,7 @@
       this.setupInput();
       this.scale.on('resize', () => this.fit());
       this.fit();
+      this.updateCoverage();
       App.render();
       this.refresh();
     }
@@ -68,22 +74,25 @@
         stroke: '#0b1620', strokeThickness: 3,
       }).setOrigin(0.5, 0).setResolution(this.dpr).setVisible(false);
     }
+    allTexts() {
+      return [...Object.values(this.labels), ...Object.values(this.contactText), ...Object.values(this.aimText),
+        ...Object.values(this.estText), ...Object.values(this.planText)];
+    }
 
     // n screen (CSS) pixels expressed in map units at the current zoom
     px(n) { return (n * this.dpr) / this.cameras.main.zoom; }
 
     // ---------- ship art ----------
     makeShipTextures() {
+      const k = TEX;
+      const P = (x, y) => new Phaser.Geom.Point(x * k, y * k);
       for (const side of ['US', 'IJN']) {
         for (const cls of Object.keys(R.SHIP_CLASSES)) {
-          const k = TEX;
           const L = R.SHIP_CLASSES[cls].length, B = cls === 'DD' ? 9 : 12;
           const g = this.make.graphics({ x: 0, y: 0, add: false });
-          const P = (x, y) => new Phaser.Geom.Point(x * k, y * k);
           const hull = [P(2, B / 2 - B * 0.35), P(L * 0.62, 1), P(L * 0.86, 2.2), P(L - 1, B / 2), P(L * 0.86, B - 2.2), P(L * 0.62, B - 1), P(2, B / 2 + B * 0.35)];
           g.fillStyle(COLORS[side], 1).fillPoints(hull, true);
           g.lineStyle(1.3 * k, 0x0b1620, 1).strokePoints(hull, true);
-          // deck line, superstructure, funnels and turrets
           g.lineStyle(0.6 * k, 0x6c8297, 0.8).lineBetween(4 * k, (B / 2) * k, L * 0.9 * k, (B / 2) * k);
           g.fillStyle(0x2a3a48, 1).fillRect(L * 0.38 * k, (B / 2 - 2.6) * k, L * 0.2 * k, 5.2 * k);
           g.fillStyle(0x3a4a58, 1).fillCircle(L * 0.33 * k, (B / 2) * k, 1.5 * k).fillCircle(L * 0.6 * k, (B / 2) * k, 1.5 * k);
@@ -95,15 +104,115 @@
           g.destroy();
         }
       }
+      // an unidentified ship: a plain grey silhouette with no detail
+      const L = 40, B = 10, g = this.make.graphics({ x: 0, y: 0, add: false });
+      const hull = [P(2, B / 2 - 3), P(L * 0.65, 1), P(L - 1, B / 2), P(L * 0.65, B - 1), P(2, B / 2 + 3)];
+      g.fillStyle(COLORS.unknown, 1).fillPoints(hull, true).lineStyle(1.3 * k, 0x0b1620, 1).strokePoints(hull, true);
+      g.generateTexture('UNKNOWN', (L + 1) * k, (B + 1) * k);
+      g.destroy();
     }
 
     drawStatic() {
       this.seaGfx.fillStyle(COLORS.sea, 1).fillRect(0, 0, MAP_W, MAP_H);
-      this.landGfx.clear();
       for (const isl of App.state.islands) {
-        const pts = isl.points.map(([x, y]) => new Phaser.Geom.Point(x, y));
-        this.landGfx.fillStyle(COLORS.land, 1).fillPoints(pts, true);
+        this.landGfx.fillStyle(COLORS.land, 1).fillPoints(isl.points.map(([x, y]) => new Phaser.Geom.Point(x, y)), true);
       }
+    }
+
+    // ---------- coverage layers: what the fleet can see (visual) and reach (radar) ----------
+    makeCoverageLayers() {
+      const w = MAP_W * COV, h = MAP_H * COV;
+      const canvas = () => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+      this.covMask = canvas(); this.covTmp = canvas(); this.covEdge = canvas();
+      this.visTex = this.textures.createCanvas('visLayer', w, h);
+      this.radTex = this.textures.createCanvas('radLayer', w, h);
+      this.visImg = this.add.image(0, 0, 'visLayer').setOrigin(0).setScale(1 / COV);
+      this.radImg = this.add.image(0, 0, 'radLayer').setOrigin(0).setScale(1 / COV);
+    }
+
+    landPath(ctx) {
+      ctx.beginPath();
+      for (const isl of App.state.islands) {
+        isl.points.forEach(([x, y], i) => (i ? ctx.lineTo(x * COV, y * COV) : ctx.moveTo(x * COV, y * COV)));
+        ctx.closePath();
+      }
+    }
+    project(s, p, far) {
+      const dx = p[0] - s.x, dy = p[1] - s.y, L = Math.hypot(dx, dy) || 1;
+      return [p[0] + (dx / L) * far, p[1] + (dy / L) * far];
+    }
+
+    // Area any of my ships covers out to `range`, minus the shadow each island casts away from that ship.
+    drawCoverageMask(range) {
+      const st = App.state, mask = this.covMask.getContext('2d'), tmp = this.covTmp.getContext('2d');
+      const w = this.covMask.width, h = this.covMask.height, FAR = 4000;
+      mask.globalCompositeOperation = 'source-over';
+      mask.clearRect(0, 0, w, h);
+      for (const s of st.ships) {
+        if (s.side !== PLAYER || s.sunk || range <= 0) continue;
+        tmp.globalCompositeOperation = 'source-over';
+        tmp.clearRect(0, 0, w, h);
+        tmp.fillStyle = '#fff';
+        tmp.beginPath(); tmp.arc(s.x * COV, s.y * COV, range * COV, 0, Math.PI * 2); tmp.fill();
+        tmp.globalCompositeOperation = 'destination-out';
+        for (const isl of st.islands) {
+          const p = isl.points;
+          for (let i = 0; i < p.length; i++) {
+            const a = p[i], b = p[(i + 1) % p.length];
+            const pa = this.project(s, a, FAR), pb = this.project(s, b, FAR);
+            tmp.beginPath();
+            tmp.moveTo(a[0] * COV, a[1] * COV); tmp.lineTo(b[0] * COV, b[1] * COV);
+            tmp.lineTo(pb[0] * COV, pb[1] * COV); tmp.lineTo(pa[0] * COV, pa[1] * COV); tmp.closePath();
+            tmp.fill();
+          }
+        }
+        mask.drawImage(this.covTmp, 0, 0);
+      }
+      mask.globalCompositeOperation = 'destination-out';
+      this.landPath(mask); mask.fill();
+      mask.globalCompositeOperation = 'source-over';
+    }
+
+    // Paint one layer: dark veil outside coverage, a light tint inside, a coloured edge on the boundary.
+    paintLayer(tex, veilAlpha, tint, tintAlpha, edgeColor) {
+      const ctx = tex.getContext(), w = tex.width, h = tex.height;
+      const edge = this.covEdge.getContext('2d');
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = `rgba(2, 6, 12, ${veilAlpha})`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.drawImage(this.covMask, 0, 0);
+      this.landPath(ctx); ctx.fill();                 // land is always shown
+      ctx.globalCompositeOperation = 'source-over';
+      // tint inside coverage
+      edge.globalCompositeOperation = 'source-over';
+      edge.clearRect(0, 0, w, h);
+      edge.drawImage(this.covMask, 0, 0);
+      edge.globalCompositeOperation = 'source-in';
+      edge.fillStyle = tint; edge.fillRect(0, 0, w, h);
+      ctx.globalAlpha = tintAlpha; ctx.drawImage(this.covEdge, 0, 0); ctx.globalAlpha = 1;
+      // edge: grow the coverage a little, take away the original, drop the coastline
+      const r = 2.6 * COV;
+      edge.globalCompositeOperation = 'source-over';
+      edge.clearRect(0, 0, w, h);
+      for (let a = 0; a < 16; a++) edge.drawImage(this.covMask, Math.cos((a / 16) * Math.PI * 2) * r, Math.sin((a / 16) * Math.PI * 2) * r);
+      edge.globalCompositeOperation = 'destination-out';
+      edge.drawImage(this.covMask, 0, 0);
+      this.landPath(edge); edge.lineWidth = 7 * COV; edge.stroke(); edge.fill();
+      edge.globalCompositeOperation = 'source-in';
+      edge.fillStyle = edgeColor; edge.fillRect(0, 0, w, h);
+      edge.globalCompositeOperation = 'source-over';
+      ctx.drawImage(this.covEdge, 0, 0);
+      tex.refresh();
+    }
+
+    updateCoverage() {
+      const st = App.state;
+      this.drawCoverageMask(R.sightRange(st.visibility));
+      this.paintLayer(this.visTex, 0.6, '#cfe6ff', 0.07, 'rgba(242, 247, 251, 0.95)');
+      this.drawCoverageMask(R.RADAR[PLAYER]);
+      this.paintLayer(this.radTex, 0.45, '#45e09a', 0.14, 'rgba(69, 224, 154, 0.95)');
     }
 
     // ---------- camera: fit the map, then user zoom on top ----------
@@ -131,17 +240,15 @@
     clampCamera() {
       const cam = this.cameras.main;
       const vw = cam.width / cam.zoom, vh = cam.height / cam.zoom;
-      // scrollX/Y are offset so that the view centre is at scroll + size/2 (Phaser zooms about the centre)
       const cx = cam.scrollX + cam.width / 2, cy = cam.scrollY + cam.height / 2;
       const clampC = (c, v, M) => (v >= M ? M / 2 : Phaser.Math.Clamp(c, v / 2, M - v / 2));
-      const ncx = clampC(cx, vw, MAP_W), ncy = clampC(cy, vh, MAP_H);
-      cam.scrollX = ncx - cam.width / 2; cam.scrollY = ncy - cam.height / 2;
+      cam.scrollX = clampC(cx, vw, MAP_W) - cam.width / 2; cam.scrollY = clampC(cy, vh, MAP_H) - cam.height / 2;
     }
     zoomBy(f) { this.applyZoom(this.userZoom * f, this.scale.width / 2, this.scale.height / 2); }
     fitView() { this.applyZoom(1); this.cameras.main.centerOn(MAP_W / 2, MAP_H / 2); this.clampCamera(); }
     onZoomChanged() {
       const sc = this.dpr / this.cameras.main.zoom;
-      for (const t of [...Object.values(this.labels), ...Object.values(this.contactText), ...Object.values(this.aimText)]) t.setScale(sc);
+      for (const t of this.allTexts()) t.setScale(sc);
       this.refresh();
       if (App.render && !this._renderQueued) {
         this._renderQueued = true;
@@ -149,7 +256,7 @@
       }
     }
 
-    // ---------- input: click = steer / target / select, drag = pan, pinch / wheel = zoom ----------
+    // ---------- input: click = steer / select / target, drag = pan, pinch / wheel = zoom ----------
     setupInput() {
       this.input.addPointer(1);
       this.gesture = null;
@@ -189,28 +296,25 @@
       const st = App.state;
       if (App.busy || st.over) return;
       const ship = App.selected();
-
-      // 1. Targeting mode: click an enemy (visual or radar contact)
-      if (App.mode === 'target') {
-        let hit = null, best = this.px(30);
-        for (const [id, c] of Object.entries(st.contacts[PLAYER])) {
-          if (c.status === 'lost') continue;
-          const d = Math.hypot(c.x - wp.x, c.y - wp.y);
-          if (d < best) { best = d; hit = id; }
-        }
-        if (hit && ship) R.setOrders(st, ship.id, { target: hit });
-        App.mode = 'steer';
-        App.changed();
-        return;
-      }
-      // 2. Click on one of my ships selects it
+      // 1. Click on one of my ships selects it (both screens)
       for (const s of st.ships) {
         if (s.side !== PLAYER || s.sunk) continue;
         if (Math.hypot(s.x - wp.x, s.y - wp.y) < Math.max(this.px(22), R.SHIP_CLASSES[s.cls].length / 2 + 4)) {
           App.selectedId = s.id; App.changed(); return;
         }
       }
-      // 3. Otherwise steer the selected ship toward the click
+      // 2. Weapons screen: click an enemy (seen or on radar) to target it
+      if (App.screen === 'weapons') {
+        let hit = null, best = this.px(30);
+        for (const [id, c] of Object.entries(st.contacts[PLAYER])) {
+          if (c.status === 'lost') continue;
+          const d = Math.hypot(c.x - wp.x, c.y - wp.y);
+          if (d < best) { best = d; hit = id; }
+        }
+        if (hit && ship && R.fireSolution(st, ship, hit)) { R.setOrders(st, ship.id, { target: hit }); App.changed(); }
+        return;
+      }
+      // 3. Fleet picture: click the sea to steer the selected ship
       if (!ship || ship.sunk || ship.aground) return;
       R.setOrders(st, ship.id, { heading: R.headingTo(ship.x, ship.y, wp.x, wp.y) });
       if (ship.orders.speed === 'stop') R.setOrders(st, ship.id, { speed: 'slow' });
@@ -226,68 +330,74 @@
         App.selectedId = next ? next.id : null;
       }
       const ship = App.selected();
-      const mine = st.ships.filter((s) => s.side === PLAYER && !s.sunk);
-      const scoped = S.scopeAll ? mine : mine.filter((s) => ship && s.id === ship.id);
-      const contacts = st.contacts[PLAYER];
+      const weapons = App.screen === 'weapons';
       const active = !App.busy && !st.over;
+      const contacts = st.contacts[PLAYER];
+      const mine = st.ships.filter((s) => s.side === PLAYER && !s.sunk);
 
-      // map grid and coastlines (line widths stay constant on screen)
+      // grid and coastlines (line widths stay constant on screen)
       this.gridGfx.clear();
       if (S.grid) {
         this.gridGfx.lineStyle(px(1), COLORS.grid, 0.55);
         for (let x = 100; x < MAP_W; x += 100) this.gridGfx.lineBetween(x, 0, x, MAP_H);
         for (let y = 100; y < MAP_H; y += 100) this.gridGfx.lineBetween(0, y, MAP_W, y);
       }
-      this.drawCoast();
-      this.dark.setFillStyle(0x02060c, S.tint ? ((st.visibility - 1) / 9) * 0.6 : 0);
+      this.coastGfx.clear().lineStyle(px(2), COLORS.landEdge, 1);
+      for (const isl of st.islands) this.coastGfx.strokePoints(isl.points.map(([x, y]) => new Phaser.Geom.Point(x, y)), true);
 
-      // range rings
-      this.rangeGfx.clear();
-      if (active) for (const s of scoped) {
-        const eye = R.sightRange(st.visibility);
-        if (S.eye) this.dashedCircle(this.rangeGfx, s.x, s.y, eye, COLORS.eye, 0.5);
-        if (S.radar && R.RADAR[s.side]) this.rangeGfx.lineStyle(px(1.5), COLORS.radar, 0.55).strokeCircle(s.x, s.y, R.RADAR[s.side]);
-        if (S.guns) this.rangeGfx.lineStyle(px(1.5), COLORS.guns, 0.6).strokeCircle(s.x, s.y, R.GUNS[s.cls].range);
-      }
+      // sensor layers
+      this.visImg.setVisible(!!S.vis);
+      this.radImg.setVisible(!!S.radar);
 
-      // planned course
+      // planned courses (fleet picture only)
       this.planGfx.clear();
-      if (active && S.course) for (const s of scoped) {
+      for (const id in this.planText) this.planText[id].setVisible(false);
+      if (active && S.course && !weapons) for (const s of mine) {
         if (s.aground) continue;
         const plan = R.planPath(st, s), sel = ship && s.id === ship.id;
         const col = plan.grounded ? 0xff5a4a : COLORS.plan;
-        this.planGfx.lineStyle(px(sel ? 2.5 : 1.5), col, sel ? 0.9 : 0.5).beginPath();
+        this.planGfx.lineStyle(px(sel ? 2.8 : 2), col, sel ? 0.95 : 0.6).beginPath();
         plan.points.forEach((p, i) => (i ? this.planGfx.lineTo(p.x, p.y) : this.planGfx.moveTo(p.x, p.y)));
         this.planGfx.strokePath();
         const end = plan.points[plan.points.length - 1];
-        this.planGfx.fillStyle(col, sel ? 0.95 : 0.5).fillCircle(end.x, end.y, px(4));
+        this.planGfx.fillStyle(col, sel ? 1 : 0.6).fillCircle(end.x, end.y, px(4.5));
+        const sp = s.orders.speed;
+        this.planText[s.id].setText(plan.grounded ? 'aground!' : sp[0].toUpperCase() + sp.slice(1))
+          .setPosition(end.x + px(16), end.y - px(18)).setVisible(true);
       }
 
-      // target lines
-      this.targetGfx.clear();
-      if (active && S.targets) for (const s of scoped) {
-        if (!s.orders.target) continue;
-        const c = contacts[s.orders.target];
-        if (!c) continue;
-        const ok = !!R.fireSolution(st, s, s.orders.target);
-        this.dashedLine(this.targetGfx, s.x, s.y, c.x, c.y, COLORS.target, ok ? 0.9 : 0.3);
-        this.targetGfx.lineStyle(px(2), COLORS.target, ok ? 0.9 : 0.3).strokeCircle(c.x, c.y, px(14));
+      // weapons view: gun range of the selected ship, target lines
+      this.weapGfx.clear();
+      if (active && weapons) {
+        if (ship) this.weapGfx.fillStyle(COLORS.guns, 0.05).fillCircle(ship.x, ship.y, R.GUNS[ship.cls].range)
+          .lineStyle(px(2), COLORS.guns, 0.9).strokeCircle(ship.x, ship.y, R.GUNS[ship.cls].range);
+        for (const s of mine) {
+          if (!s.orders.target) continue;
+          const c = contacts[s.orders.target];
+          if (!c) continue;
+          const ok = !!R.fireSolution(st, s, s.orders.target), sel = ship && s.id === ship.id;
+          this.dashedLine(this.weapGfx, s.x, s.y, c.x, c.y, COLORS.target, ok ? (sel ? 0.95 : 0.55) : 0.25);
+        }
       }
 
       // selection ring
       this.selGfx.clear();
       if (ship && active) this.selGfx.lineStyle(px(2), COLORS.select, 1).strokeCircle(ship.x, ship.y, Math.max(px(18), 30));
 
-      // ships, names, hit points
+      // ships and labels
       for (const s of st.ships) {
         const spr = this.shipSprites[s.id], lab = this.labels[s.id];
         const c = contacts[s.id];
         const seen = !s.sunk && (s.side === PLAYER || (c && c.status === 'visual'));
         spr.setVisible(seen);
+        if (s.side !== PLAYER && c) {
+          const key = c.id >= 1 ? `${s.side}-${s.cls}` : 'UNKNOWN';
+          if (spr.texture.key !== key) spr.setTexture(key);
+        }
         if (s.hp <= s.maxHp / 2 && !s.sunk) spr.setTint(s.aground ? 0xb07050 : 0xe0a080);
         const parts = [];
-        if (S.names) parts.push(s.name);
-        if (S.hp && s.hp < s.maxHp) parts.push(`${s.hp}/${s.maxHp}`);
+        if (S.names) parts.push(s.side === PLAYER ? s.name : R.contactName(st, PLAYER, s.id));
+        if (S.hp && s.hp < s.maxHp && (s.side === PLAYER || (c && c.id >= 2))) parts.push(`${s.hp}/${s.maxHp}`);
         lab.setText(parts.join('  ')).setVisible(seen && parts.length > 0);
         if (!this.animating) { spr.setPosition(s.x, s.y).setAngle(s.heading); lab.setPosition(s.x, s.y + px(14)); }
       }
@@ -304,41 +414,47 @@
         }
       }
 
-      // radar contacts, last-known markers, and hit chances while targeting
-      this.contactGfx.clear();
+      // radar blips, last-known marks, estimated tracks, hit chances
+      this.contactGfx.clear(); this.estGfx.clear();
       for (const s of st.ships) {
         if (s.side === PLAYER) continue;
-        const c = contacts[s.id], txt = this.contactText[s.id], aim = this.aimText[s.id];
-        txt.setVisible(false); aim.setVisible(false);
+        const c = contacts[s.id], txt = this.contactText[s.id], aim = this.aimText[s.id], est = this.estText[s.id];
+        txt.setVisible(false); aim.setVisible(false); est.setVisible(false);
         if (!c || this.animating) continue;
-        if (c.status === 'radar' && S.contacts) {
-          this.contactGfx.lineStyle(px(2), COLORS.radar, 0.95).strokeCircle(c.x, c.y, px(10));
-          this.contactGfx.fillStyle(COLORS.radar, 0.95).fillCircle(c.x, c.y, px(3));
-          txt.setText('radar contact').setColor('#9ff0c6').setPosition(c.x, c.y + px(13)).setVisible(true);
-        } else if (c.status === 'lost' && S.lastKnown) {
-          this.contactGfx.lineStyle(px(1.5), 0xe6c9c3, 0.4).strokeCircle(c.x, c.y, px(9));
-          txt.setText(`last seen T${c.turn}`).setColor('#b59a94').setPosition(c.x, c.y + px(12)).setVisible(true);
+        if (c.status === 'radar') {
+          this.contactGfx.lineStyle(px(2.2), COLORS.radar, 0.95).strokeCircle(c.x, c.y, px(11));
+          this.contactGfx.fillStyle(COLORS.radar, 0.95).fillCircle(c.x, c.y, px(3.5));
+          if (S.names) txt.setText('Radar contact').setColor('#9ff0c6').setPosition(c.x, c.y + px(14)).setVisible(true);
+        } else if (c.status === 'lost') {
+          this.contactGfx.lineStyle(px(1.6), COLORS.est, 0.6).strokeRect(c.x - px(5), c.y - px(5), px(10), px(10));
+          txt.setText(`${R.contactName(st, PLAYER, s.id)} · last seen T${c.turn}`).setColor('#d9a99a').setPosition(c.x, c.y + px(10)).setVisible(true);
+          if (S.est) this.drawEstimate(s.id, c, est);
         }
-        // targeting mode: show what the selected ship's guns can do against each contact
-        if (App.mode === 'target' && ship && c.status !== 'lost') {
+        if (weapons && ship && c.status !== 'lost') {
           const sol = R.fireSolution(st, ship, s.id);
-          this.contactGfx.lineStyle(px(2), COLORS.target, sol ? 0.95 : 0.35).strokeCircle(c.x, c.y, px(18));
-          aim.setText(sol ? `${Math.round(R.hitChance(st, ship, sol) * 100)}%` : 'no shot')
-            .setPosition(c.x, c.y - px(36)).setVisible(true);
+          this.contactGfx.lineStyle(px(2), COLORS.target, sol ? 0.95 : 0.3).strokeCircle(c.x, c.y, px(20));
+          aim.setText(sol ? `${Math.round(R.hitChance(st, ship, sol) * 100)}%` : 'no shot').setPosition(c.x, c.y - px(42)).setVisible(true);
         }
       }
     }
 
-    drawCoast() {
-      // coastline redrawn so its width stays constant on screen
-      if (!this.coastGfx) this.coastGfx = this.add.graphics().setDepth(this.landGfx.depth);
-      this.coastGfx.clear().lineStyle(this.px(2), COLORS.landEdge, 1);
-      for (const isl of App.state.islands) {
-        const pts = isl.points.map(([x, y]) => new Phaser.Geom.Point(x, y));
-        this.coastGfx.strokePoints(pts, true);
-      }
-      // keep coastline just above land in draw order
-      this.children.moveAbove(this.coastGfx, this.landGfx);
+    // Dead reckoning: sighting history, projected course, and a growing circle of uncertainty.
+    drawEstimate(id, c, text) {
+      const e = R.estimate(App.state, PLAYER, id);
+      if (!e) return;
+      const g = this.estGfx, px = (n) => this.px(n);
+      const tr = c.track;
+      g.lineStyle(px(1.6), COLORS.est, 0.7);
+      for (let i = 1; i < tr.length; i++) g.lineBetween(tr[i - 1].x, tr[i - 1].y, tr[i].x, tr[i].y);
+      for (const t of tr) g.strokeRect(t.x - px(3.5), t.y - px(3.5), px(7), px(7));
+      let prev = e.from;
+      for (const p of e.points) { this.dashedLine(g, prev.x, prev.y, p.x, p.y, COLORS.est, 0.9); prev = p; }
+      const last = e.points[e.points.length - 1];
+      g.fillStyle(COLORS.est, 0.07).fillCircle(last.x, last.y, last.r);
+      this.dashedCircle(g, last.x, last.y, last.r, COLORS.est, 0.85);
+      g.fillStyle(COLORS.est, 1).fillCircle(last.x, last.y, px(3.5));
+      const desc = e.course === null ? 'Estimated position' : `Est. ${String(e.course).padStart(3, '0')}° · ${e.speed[0].toUpperCase() + e.speed.slice(1)}`;
+      text.setText(desc).setPosition(last.x, last.y + last.r + px(4)).setVisible(true);
     }
 
     dashedLine(g, x1, y1, x2, y2, color, alpha) {
@@ -363,7 +479,7 @@
       R.scriptedOrders(st, 'IJN'); // placeholder opponent
       const { paths, shots } = R.resolveTurn(st);
       App.history.push({ turn: st.turn - 1, lines: st.lastReport.slice() });
-      App.busy = true; App.mode = 'steer';
+      App.busy = true;
       this.animating = true;
       App.render();
       this.refresh();
@@ -389,6 +505,7 @@
             for (const p of paths[s.id].points.slice(1)) this.wakes[s.id].push({ x: p.x, y: p.y });
             this.wakes[s.id] = this.wakes[s.id].slice(-40);
           }
+          this.updateCoverage();
           const finish = () => { this.animating = false; App.busy = false; this.refresh(); App.render(); };
           if (App.settings.shells) this.playShots(shots, finish); else finish();
         },
