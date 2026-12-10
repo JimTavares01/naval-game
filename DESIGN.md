@@ -243,6 +243,7 @@ Settled 2026-11-30.
 | 2026-11-30 | UI overhaul: right-hand dashboard, every overlay switchable (default off for rings and lines), targeting mode, full-resolution rendering |
 | 2026-11-30 | Rethink: CIC fleet picture with visual / radar / estimate / course layers and island shadows; weapons moved to their own screen; identification in stages (unidentified → type → name); dead-reckoning estimates for lost contacts (§6, §8) |
 | 2026-11-30 | Jim's playtest feedback: too fast, too inaccurate up close, not fun without a goal. Map doubled, speeds cut, ranges lengthened, hit chances raised; setup screen; missions with victory points (convoy run, intercept); play either side; smoke screens (§4–§9) |
+| 2026-12-10 | New companion idea: military-history YouTube videos, each paired with a short interactive (§16). Jim makes and narrates the videos himself |
 
 ## 15. How we work (Jim, Claude, Grok)
 
@@ -250,3 +251,37 @@ Settled 2026-11-30.
 - Claude and Grok both read this file before suggesting or changing anything.
 - Suggestions from either AI come back through Jim; accepted ones are written here.
 - Every code change that alters the design updates this file in the same commit.
+
+## 16. Companion idea: videos + interactives (brainstorm, 2026-12-10)
+
+**Concept.** Military-history YouTube videos, each paired with a short participatory **interactive** shown during the video and playable by viewers afterwards. The interactives are **demonstrations, not full games**: a two-minute head-to-head that makes one difference in weapons or systems obvious by letting the viewer feel it.
+
+- Jim makes the videos himself and prefers to **narrate them himself** (AI voices are the fallback).
+- Fits Jim's core skill: demystifying things.
+- Side benefit: a duel that teaches one lesson doesn't have to be "fun" the way the full naval game does.
+- **Balance rule for the series:** show where the Japanese had the edge too (Long Lance torpedo, Type 89 "knee mortar"), so it feels fair, not flag-waving.
+
+### Episode / interactive ideas (unordered, none decided)
+
+| # | Topic | Interactive sketch | Notes |
+|---|---|---|---|
+| 1 | US vs Japanese destroyer | Ship-on-ship duel | Reuses naval-game rules |
+| 2 | Zero vs Hellcat | Fighter duel | |
+| 3 | Radar vs visual sighting | Same engagement, two sensor pictures | |
+| 4 | Carrier **Combat Information Center** (1943–44) vs Japanese equivalent, Marianas | Player is fighter director: same raid, once with a radar plot, once with scout reports only | Turkey Shoot was won in the CIC |
+| 5 | Submarines on the surface at night with radar vs merchant ships | Two runs of the same attack: 1942 Mark 14 torpedoes vs fixed 1944 torpedoes | Same tactics, very different results |
+| 6 | Infantry firepower | Squad duel: M1 Garand squad vs Arisaka squad | Jim's list: flamethrower, BAR, Browning .30 and .50, Tommy gun, bazooka. Garand is the biggest gap. Japanese edge: knee mortar |
+| 7 | **Proximity fuse** vs time-fused AA shells | Same incoming plane; show impact fuse, time fuse and proximity fuse side by side | Effectiveness figure needs sourcing before publishing: commonly cited ~3–5x vs time fuse; much larger vs impact fuse. Jim's view: 50–100x — check |
+| 8 | Self-sealing fuel tanks vs none | Survival as the score | Pairs with #9 |
+| 9 | Armored cockpits / armor plate vs unarmored | Survival as the score | The Zero story: range and agility bought by skipping armor; lost pilots were the scarce resource |
+| 10 | PT boats: hype vs reality | "The PT boat Hollywood sold you" vs "the one that worked" (night barge-buster) | Jim believes the hype exceeded the effectiveness |
+| 11 | Island hopping: air bases, plane ranges, how far ships get overnight before sunrise discovery | Map with air-cover circles and a sunrise clock | Guadalcanal / Tokyo Express down the Slot |
+| 12 | MacArthur's New Guinea north coast | Same mechanic as #11: each jump limited by fighter range; Hollandia leap | Ties to Bismarck Sea |
+| 13 | **Skip bombing** (Bismarck Sea) | Pick altitude, speed and release point; bomb skips into the hull or over the ship | Add B-25 strafer gunships |
+
+### Open questions
+
+- Format: video first, or interactive first?
+- Tech: build interactives with the same Phaser + `rules.js` approach, one small page per episode?
+- Where they live: YouTube links to a site with the interactives (Speed of Movement or a separate site)?
+- Which episode first? Candidates with the clearest "aha": #7 proximity fuse, #5 submarine torpedoes, #13 skip bombing.
